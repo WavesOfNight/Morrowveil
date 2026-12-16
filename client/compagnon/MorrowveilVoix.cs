@@ -10,8 +10,10 @@
 //    et se connecte à la passerelle du serveur ;
 //  - lance Mumble connecté sous le nom du personnage, le relance si on change de personnage,
 //    le ferme quand on quitte l'appli ;
-//  - écrit la position du personnage dans la mémoire partagée « MumbleLink »
-//    (20 fois par seconde, interpolée) : Mumble fait le son 3D tout seul.
+//  - écrit la position et l'orientation du personnage dans la mémoire partagée « MumbleLink »
+//    (20 fois par seconde, interpolées) : Mumble fait le son 3D tout seul (mode casque : gauche et
+//    droite nettes ; la voix baisse avec la distance jusqu'au silence là où le serveur sépare les salons).
+//    Vérifié avec le vrai Mumble : chaque paquet de voix part avec la position convertie.
 //
 //  Compilation : compiler.bat (utilise le compilateur C# fourni avec Windows).
 // =============================================================================
@@ -39,14 +41,14 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("Morrowveil Voix")]
 [assembly: AssemblyDescription("Voix de proximité du serveur Morrowveil : Mumble intégré et son 3D")]
 [assembly: AssemblyProduct("Morrowveil")]
-[assembly: AssemblyVersion("2.0.1.0")]
-[assembly: AssemblyFileVersion("2.0.1.0")]
+[assembly: AssemblyVersion("2.0.2.0")]
+[assembly: AssemblyFileVersion("2.0.2.0")]
 
 namespace MorrowveilVoix
 {
     static class Program
     {
-        public const string VERSION = "2.0.1";
+        public const string VERSION = "2.0.2";
 
         [STAThread]
         static int Main(string[] args)
@@ -269,6 +271,15 @@ namespace MorrowveilVoix
         public static float[] Position(float x, float y, float z)
         {
             return new[] { -y * YARD, z * YARD, x * YARD };
+        }
+
+        // Angle interpolé de a vers b (fraction t), par le plus court chemin (de 6,2 à 0,1 : on passe par 2π)
+        public static float Angle(float a, float b, float t)
+        {
+            double d = b - a;
+            while (d > Math.PI) d -= 2 * Math.PI;
+            while (d < -Math.PI) d += 2 * Math.PI;
+            return (float)(a + d * t);
         }
 
         public static float[] Direction(float o)
@@ -534,7 +545,16 @@ namespace MorrowveilVoix
         public const string URL = "https://github.com/mumble-voip/mumble/releases/download/v1.5.939/mumble_client-1.5.939.x64.exe";
         public const string SHA256_INSTALLEUR = "a0647c20db59eedaa0e3696246c12d5daf9a2e1f1b15e145341621a9724108fe";
         public const long TAILLE = 49424160;
-        public const double DIST_MIN = 2.0, DIST_MAX = 35.0;   // mètres (le serveur regroupe à 40 yards)
+        // Son 3D, en mètres : pleine voix jusqu'à 3 m, puis Mumble baisse le volume de façon régulière en dB
+        // (-6 dB à 10 yards, -15 dB à 20, -33 dB à 40) jusqu'au silence à DIST_MAX. DIST_MAX suit la distance
+        // à laquelle le serveur sépare les salons (55 yards par défaut, envoyée par la passerelle : SON3D) :
+        // la voix s'éteint doucement avant le changement de salon, sans coupure.
+        public const double DIST_MIN = 3.0, DIST_MAX = 50.0;
+
+        public static double DistanceMax(double yards)
+        {
+            return Math.Max(10.0, Math.Min(100.0, Math.Round(yards * Lien.YARD, 1)));
+        }
         // runtime Visual C++ dont mumble.exe a besoin, posé à côté de lui (déploiement « app-local »)
         static readonly string[] DLL_VC = { "msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll" };
 
@@ -733,7 +753,7 @@ namespace MorrowveilVoix
             return new JavaScriptSerializer { MaxJsonLength = int.MaxValue, RecursionLimit = 512 };
         }
 
-        static Dictionary<string, object> Sous(Dictionary<string, object> d, string cle)
+        internal static Dictionary<string, object> Sous(Dictionary<string, object> d, string cle)
         {
             object v;
             var s = d.TryGetValue(cle, out v) ? v as Dictionary<string, object> : null;
@@ -757,7 +777,7 @@ namespace MorrowveilVoix
             return t;
         }
 
-        public static void PreparerReglages(string identite)
+        public static void PreparerReglages(string identite, double distMax = DIST_MAX)
         {
             Dictionary<string, object> r = null;
             try
@@ -801,9 +821,18 @@ namespace MorrowveilVoix
             pa["enable_positional_audio"] = true;
             pa["transmit_position"] = true;
             pa["minimum_distance"] = DIST_MIN;
-            pa["maximum_distance"] = DIST_MAX;
+            pa["maximum_distance"] = distMax;
             pa["minimum_volume"] = 0.0;
             if (!pa.ContainsKey("bloom")) pa["bloom"] = 0.5;
+            string repere3d = Path.Combine(Dossier, "morrowveil-3d.ok");
+            if (!File.Exists(repere3d))
+            {
+                // Une seule fois : mode casque. Sinon Mumble place deux enceintes devant toi (gauche/droite
+                // à demi) : la séparation gauche-droite est faible et une voix derrière toi tombe presque à
+                // zéro. En mode casque : à gauche = oreille gauche, derrière = les deux oreilles à moitié.
+                pa["use_headphone_mode"] = true;
+                File.WriteAllText(repere3d, "mode casque du son 3D proposé une fois\n");
+            }
             // Mumble indexe ses plugins par SHA-1 du chemin (séparateurs « / » de Qt) ; on écrit les deux formes
             var plugins = new Dictionary<string, object>();
             string dll = Path.GetFullPath(LinkDll);
@@ -1110,7 +1139,8 @@ namespace MorrowveilVoix
         string nomPerso, hoteMumble, portMumble, mdpMumble, salonAccueil;
         string etatVoix = "", salonVoix = "";
         float[] depart, cible, rendu;
-        float orientation;
+        float oDepart, oCible, oRendue;
+        double distMax = MumbleIntegre.DIST_MAX;
         string contexte = "";
         DateTime tCible;
         bool lienSignale;
@@ -1314,6 +1344,12 @@ namespace MorrowveilVoix
                 case "POS":
                     if (p.Length >= 6) Position(p);
                     break;
+                case "SON3D":
+                    // distance (yards) où le serveur sépare les salons : la voix s'éteint juste avant
+                    double yards;
+                    if (p.Length >= 2 && double.TryParse(p[1], NumberStyles.Float, CultureInfo.InvariantCulture, out yards))
+                        distMax = MumbleIntegre.DistanceMax(yards);
+                    break;
                 case "HORS":
                     enJeu = false;
                     cible = depart = rendu = null;
@@ -1340,7 +1376,8 @@ namespace MorrowveilVoix
             bool saut = rendu == null || p[1] != contexte || Distance(rendu, nouvelle) > 30f;
             depart = saut ? nouvelle : rendu;
             cible = nouvelle;
-            orientation = o;
+            oDepart = saut ? o : oRendue;
+            oCible = o;
             contexte = p[1];
             tCible = DateTime.Now;
             enJeu = true;
@@ -1362,7 +1399,8 @@ namespace MorrowveilVoix
                     float t = (float)Math.Min(1.0, (DateTime.Now - tCible).TotalMilliseconds / 220.0);
                     rendu = new[] { depart[0] + (cible[0] - depart[0]) * t, depart[1] + (cible[1] - depart[1]) * t,
                                     depart[2] + (cible[2] - depart[2]) * t };
-                    lien.Ecrire(rendu, Lien.Direction(orientation), nomPerso, contexte);
+                    oRendue = Lien.Angle(oDepart, oCible, t);
+                    lien.Ecrire(rendu, Lien.Direction(oRendue), nomPerso, contexte);
                 }
                 else if (lien.Actif)
                 {
@@ -1455,7 +1493,7 @@ namespace MorrowveilVoix
         {
             try
             {
-                MumbleIntegre.PreparerReglages(IdentiteMumble());
+                MumbleIntegre.PreparerReglages(IdentiteMumble(), distMax);
                 mumble = MumbleIntegre.Lancer(MumbleIntegre.Url(hoteMumble, portMumble, nomPerso, mdpMumble, salonAccueil));
                 nomLance = nomPerso;
                 attenteSignalee = questionSignalee = false;
@@ -1690,6 +1728,7 @@ namespace MorrowveilVoix
             Console.OutputEncoding = Encoding.UTF8;
             if (args.Length >= 2 && args[0] == "passerelle") return TestPasserelle(args[1], args.Length > 2 ? int.Parse(args[2]) : 4);
             if (args.Length >= 1 && args[0] == "lien-continu") return LienContinu();
+            if (args.Length >= 3 && args[0] == "son3d") return TestSon3D(args[1], args[2]);
             if (args.Length >= 2 && args[0] == "identite")
             {
                 File.WriteAllBytes(args[1], Convert.FromBase64String(Identite.Nouvelle("Morrowveil")));
@@ -1714,6 +1753,19 @@ namespace MorrowveilVoix
             Verifier(Math.Abs(d[2] - 1f) < 1e-5 && Math.Abs(d[0]) < 1e-5, "orientation 0 = nord = +Z");
             d = Lien.Direction((float)(Math.PI / 2));
             Verifier(Math.Abs(d[0] + 1f) < 1e-5, "orientation pi/2 = ouest = -X");
+            // Mumble : droite = haut × avant. Face au nord, un joueur à l'est (y négatif dans WoW) est à droite.
+            var av = Lien.Direction(0f);
+            float[] dr = { 1f * av[2] - 0f * av[1], 0f * av[0] - 0f * av[2], 0f * av[1] - 1f * av[0] };
+            var est = Lien.Position(0f, -10f, 0f);
+            Verifier(est[0] * dr[0] + est[1] * dr[1] + est[2] * dr[2] > 9f, "face au nord, un joueur à l'est s'entend à droite");
+            av = Lien.Direction((float)(Math.PI / 2));
+            dr = new[] { 1f * av[2] - 0f * av[1], 0f * av[0] - 0f * av[2], 0f * av[1] - 1f * av[0] };
+            var nord = Lien.Position(10f, 0f, 0f);
+            Verifier(nord[0] * dr[0] + nord[2] * dr[2] > 9f, "face à l'ouest, un joueur au nord s'entend à droite");
+            Verifier(Math.Abs(Lien.Angle(6.1f, 0.1f, 0.5f) - 6.2416f) < 1e-3 && Math.Abs(Lien.Angle(1f, 2f, 0.25f) - 1.25f) < 1e-5,
+                "orientation interpolée par le plus court chemin");
+            Verifier(Math.Abs(MumbleIntegre.DistanceMax(55) - 50.3) < 1e-9 && MumbleIntegre.DistanceMax(3) == 10 && MumbleIntegre.DistanceMax(900) == 100,
+                "silence à la distance où le serveur sépare les salons (bornée 10-100 m)");
 
             Console.WriteLine("MumbleLink :");
             using (var l = new Lien())
@@ -1773,19 +1825,24 @@ namespace MorrowveilVoix
             Verifier((bool)misc["audio_wizard_has_been_shown"] && (string)audio["transmit_mode"] == "Continuous"
                 && Convert.ToDouble(audio["vad_max"]) == 0.65, "1er lancement : pas d'assistant, transmission continue, seuils de voix raisonnables");
             var pa = racine["positional_audio"] as Dictionary<string, object>;
-            Verifier(Convert.ToDouble(pa["maximum_distance"]) == MumbleIntegre.DIST_MAX && (bool)pa["transmit_position"], "son 3D : distances et transmission");
+            Verifier(Convert.ToDouble(pa["maximum_distance"]) == MumbleIntegre.DIST_MAX && (bool)pa["transmit_position"]
+                && (bool)pa["enable_positional_audio"] && Convert.ToDouble(pa["minimum_volume"]) == 0, "son 3D : distances et transmission");
+            Verifier((bool)pa["use_headphone_mode"], "1er lancement : son 3D en mode casque");
             var plugins = racine["plugins"] as Dictionary<string, object>;
             string linkQt = Path.GetFullPath(MumbleIntegre.LinkDll).Replace('\\', '/');
             Verifier(plugins.Count == 2 && plugins.ContainsKey(MumbleIntegre.Sha1(linkQt)), "seul le plugin Link, indexé par SHA-1 du chemin Qt");
             var traits = (Dictionary<string, object>)((Dictionary<string, object>)racine["messages"])["traits"];
             Verifier(traits.Count == 32 && Convert.ToInt32(traits["25"]) == 1 && Convert.ToInt32(traits["19"]) == 0x27, "pas de bulle quand le serveur te déplace");
             // le joueur repasse en détection de la voix avec ses seuils : Mumble l'enregistre en quittant
-            File.WriteAllText(MumbleIntegre.FichierReglages, "{\"settings_version\":1,\"audio\":{\"transmit_mode\":\"VAD\",\"vad_min\":0.4,\"vad_max\":0.5}}",
-                new UTF8Encoding(false));
-            MumbleIntegre.PreparerReglages("QUJD");
+            File.WriteAllText(MumbleIntegre.FichierReglages, "{\"settings_version\":1,\"audio\":{\"transmit_mode\":\"VAD\",\"vad_min\":0.4,\"vad_max\":0.5},"
+                + "\"positional_audio\":{\"use_headphone_mode\":false}}", new UTF8Encoding(false));
+            MumbleIntegre.PreparerReglages("QUJD", 40.0);
             racine = new JavaScriptSerializer().DeserializeObject(File.ReadAllText(MumbleIntegre.FichierReglages)) as Dictionary<string, object>;
             audio = racine["audio"] as Dictionary<string, object>;
             Verifier((string)audio["transmit_mode"] == "VAD" && Convert.ToDouble(audio["vad_max"]) == 0.5, "lancements suivants : choix du joueur conservé (mode et seuils)");
+            pa = racine["positional_audio"] as Dictionary<string, object>;
+            Verifier(!(bool)pa["use_headphone_mode"] && Convert.ToDouble(pa["maximum_distance"]) == 40.0,
+                "lancements suivants : enceintes si le joueur l'a choisi ; distance du serveur appliquée");
             Directory.Delete(dossier, true);
             MumbleIntegre.Racine = null;
 
@@ -1928,6 +1985,49 @@ namespace MorrowveilVoix
             Thread.Sleep(secondes * 1000);
             p.Arreter();
             lock (recu) foreach (var l in recu) Console.WriteLine(l);
+            return 0;
+        }
+
+        // Son 3D avec le vrai Mumble : clés du profil acceptées (une clé inconnue disparaît quand Mumble
+        // réenregistre), plugin Link lié. Avec outils/faux_mumble.py en face, on voit le contexte envoyé et
+        // la position jointe à chaque paquet de voix. La question du certificat reçoit « Oui » par UI Automation.
+        static int TestSon3D(string racine, string url)
+        {
+            MumbleIntegre.Racine = racine;
+            MumbleIntegre.PreparerReglages(Identite.Nouvelle("Morrowveil"));
+            var js = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
+            var r = js.DeserializeObject(File.ReadAllText(MumbleIntegre.FichierReglages)) as Dictionary<string, object>;
+            var pa = (Dictionary<string, object>)r["positional_audio"];
+            MumbleIntegre.Sous(r, "network")["restrict_to_tcp"] = true;   // test : la voix passe par TLS, lisible par le faux serveur
+            pa["cle_bidon_morrowveil"] = true;   // témoin : une clé inconnue doit disparaître
+            File.WriteAllText(MumbleIntegre.FichierReglages, js.Serialize(r), new UTF8Encoding(false));
+            Console.WriteLine("positional_audio écrit : " + string.Join(", ", pa.Select(kv => kv.Key + "=" + kv.Value).ToArray()));
+            using (var l = new Lien())
+            {
+                var p = MumbleIntegre.Lancer(url);
+                for (int i = 0; i < 400; i++)
+                {
+                    l.Ecrire(Lien.Position(100f + i * 0.05f, 50f, 10f), Lien.Direction(0.5f), "Test", "Morrowveil:571:0:0:0");
+                    Thread.Sleep(50);
+                    if (i % 20 == 0) foreach (var q in MumbleIntegre.Fenetres(p.Id).Where(f => f.Qt && f.Dialogue && f.Visible))
+                    {
+                        // question du certificat : on clique « Oui » comme le ferait le joueur
+                        var el = System.Windows.Automation.AutomationElement.FromHandle(q.H);
+                        foreach (System.Windows.Automation.AutomationElement bt in el.FindAll(System.Windows.Automation.TreeScope.Descendants,
+                            new System.Windows.Automation.PropertyCondition(System.Windows.Automation.AutomationElement.ControlTypeProperty, System.Windows.Automation.ControlType.Button)))
+                        {
+                            if (bt.Current.Name != "Oui" && bt.Current.Name != "&Oui" && bt.Current.Name != "Yes") continue;
+                            Console.WriteLine("question « " + q.Titre + " » : clic sur " + bt.Current.Name);
+                            ((System.Windows.Automation.InvokePattern)bt.GetCurrentPattern(System.Windows.Automation.InvokePattern.Pattern)).Invoke();
+                        }
+                    }
+                }
+                MumbleIntegre.Fermer(p, 8000);
+            }
+            r = js.DeserializeObject(File.ReadAllText(MumbleIntegre.FichierReglages)) as Dictionary<string, object>;
+            object v;
+            Console.WriteLine("positional_audio réenregistré par Mumble : " + (r.TryGetValue("positional_audio", out v)
+                ? string.Join(", ", ((Dictionary<string, object>)v).Select(kv => kv.Key + "=" + kv.Value).ToArray()) : "(aucun)"));
             return 0;
         }
 

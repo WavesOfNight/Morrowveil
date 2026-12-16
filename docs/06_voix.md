@@ -70,7 +70,10 @@ relance **1) Installer** : les mots de passe sont conservés.
 | `V_SEPARER_FACTIONS` | 0 | 1 : l'Alliance et la Horde ne s'entendent pas |
 | `V_SEPARER_MORTS` | 0 | 1 : les fantômes n'entendent que les fantômes |
 
-Côté appli, Mumble est réglé ainsi : son 3D de 2 m à 35 m, volume nul au-delà.
+Côté appli, Mumble est réglé ainsi : voix pleine jusqu'à 3 m, puis baisse régulière (en dB) jusqu'au
+silence à `V_DIST_SORTIE` (55 yards = 50 m). La passerelle envoie cette distance à l'appli (ligne
+`SON3D`) : la voix s'éteint juste avant que le pont ne sépare les salons, sans coupure. Après un
+changement de `V_DIST_SORTIE`, les joueurs relancent l'appli pour en profiter.
 
 ## Joueurs
 
@@ -101,7 +104,10 @@ l'addon, l'appli et le mode d'emploi. Il n'y a pas d'autre logiciel à installer
   propre dossier. Un Mumble déjà installé par le joueur n'est pas touché, et les deux peuvent tourner
   en même temps (option `-m`).
 - **Réglages imposés à chaque lancement** :
-  - son 3D (2 à 35 m, volume nul au-delà) et plugin Link ;
+  - son 3D et plugin Link : distances suivant le serveur (voir plus haut), volume nul au-delà ;
+  - son 3D en **mode casque**, posé une seule fois (le joueur peut le décocher pour des enceintes).
+    Sans lui, Mumble place deux enceintes devant l'auditeur : la séparation gauche-droite est faible
+    et une voix venant de derrière tombe presque à zéro ;
   - pas d'assistant audio au premier lancement : micro par défaut de Windows ;
   - transmission **continue**, posée une seule fois. Le mode par défaut de Mumble, « détection de
     la voix », garde un seuil que seul son assistant règle (pic à −2 dB) : sans lui, rien ne passe.
@@ -140,6 +146,14 @@ Commandes en jeu, même sans addon :
   - Le bouton de l'addon passe au vert, et son infobulle liste qui tu entends.
 - Avec l'appli, la fenêtre de Mumble (clic droit sur l'icône > Afficher Mumble) affiche le message
   du plugin Link (« Morrowveil linked »). Les voix baissent quand on s'éloigne.
+
+**Son 3D, comment c'est calculé :** l'appli convertit la position du personnage (WoW : x nord, y ouest,
+z haut, en yards) dans le repère de Mumble (x est, y haut, z nord, en mètres), avec l'orientation du
+personnage comme direction d'écoute, et lisse le tout 20 fois par seconde. Mumble joint cette
+position à chaque paquet de voix ; le serveur ne la transmet qu'aux joueurs du même contexte (même
+carte, même instance). Ce chemin a été vérifié avec le vrai client Mumble : contexte envoyé, et
+position exacte dans chaque paquet. L'écoute suit le personnage, pas la caméra : le serveur de jeu ne
+connaît pas la caméra.
 
 **Même salon mais on ne s'entend pas :** quand un joueur parle, l'icône à côté de son nom doit
 s'allumer dans Mumble. Si elle reste éteinte, sa transmission ne part pas : dans Mumble, Configurer >

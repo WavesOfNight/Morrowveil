@@ -234,9 +234,10 @@ class Complet(unittest.TestCase):
             # Passerelle de l'appli
             r, w = await asyncio.open_connection("127.0.0.1", port_p)
             w.write("HELLO\t1\tAAAA-1111\ttest\n".encode())
-            lignes = [(await asyncio.wait_for(r.readline(), 3)).decode().rstrip("\n") for _ in range(4)]
+            lignes = [(await asyncio.wait_for(r.readline(), 3)).decode().rstrip("\n") for _ in range(5)]
             self.assertEqual(lignes[0].split("\t")[0], "OK")
             self.assertIn("MUMBLE\tjeu.exemple.fr\t64738\tThrall\tSecret42\tAccueil", lignes)
+            self.assertLess(lignes.index("SON3D\t55.0"), lignes.index("MUMBLE\tjeu.exemple.fr\t64738\tThrall\tSecret42\tAccueil"))
             self.assertTrue(any(l.startswith("POS\tMorrowveil:0:0:0:0\t0.00\t0.00\t0.00\t0.000") for l in lignes), lignes)
             self.assertTrue(any(l.startswith("VOIX\tlie\tProximité ") for l in lignes), lignes)
             w.write(b"ETAT\t1\t1\n")

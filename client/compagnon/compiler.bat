@@ -3,8 +3,9 @@ rem Compile MorrowveilVoix.exe avec le compilateur C# fourni avec Windows (.NET 
 rem   compiler.bat         -> ..\MorrowveilVoix.exe
 rem   compiler.bat tests   -> compile et lance les auto-tests
 setlocal
-set "CSC=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-if not exist "%CSC%" set "CSC=%WINDIR%\Microsoft.NET\Framework\v4.0.30319\csc.exe"
+set "FW=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319"
+if not exist "%FW%\csc.exe" set "FW=%WINDIR%\Microsoft.NET\Framework\v4.0.30319"
+set "CSC=%FW%\csc.exe"
 if not exist "%CSC%" (
     echo .NET Framework 4 introuvable : installe-le depuis le site de Microsoft.
     pause
@@ -13,8 +14,8 @@ if not exist "%CSC%" (
 cd /d "%~dp0"
 set "REFS=-r:System.Web.Extensions.dll -r:System.Windows.Forms.dll -r:System.Drawing.dll -r:System.Core.dll"
 if /i "%~1"=="tests" (
-    "%CSC%" -nologo -utf8output -target:exe -define:TESTS -out:MorrowveilVoix-tests.exe %REFS% MorrowveilVoix.cs || exit /b 1
-    MorrowveilVoix-tests.exe
+    "%CSC%" -nologo -utf8output -target:exe -define:TESTS -out:MorrowveilVoix-tests.exe %REFS% -lib:"%FW%\WPF" -r:UIAutomationClient.dll -r:UIAutomationTypes.dll MorrowveilVoix.cs || exit /b 1
+    .\MorrowveilVoix-tests.exe
     set "R=%errorlevel%"
     del MorrowveilVoix-tests.exe
     exit /b %R%

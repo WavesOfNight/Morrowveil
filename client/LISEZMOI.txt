@@ -2,7 +2,8 @@ MORROWVEIL : VOIX DE PROXIMITÉ
 ==============================
 
 Tu entends seulement les joueurs proches de ton personnage, et le son est en 3D : la voix baisse
-avec la distance et vient de la bonne direction.
+avec la distance et vient de la bonne direction (un joueur à ta gauche s'entend à gauche).
+Le mieux est un casque.
 
 1. INSTALLER L'ADDON
    - Copie le dossier AddOns\MorrowveilVoix dans World of Warcraft\Interface\AddOns\
@@ -26,6 +27,10 @@ avec la distance et vient de la bonne direction.
      proches de ton personnage t'entendent). Pour ne transmettre que quand tu parles : clic droit sur
      l'icône Morrowveil > Afficher Mumble > Configurer > Réglages > Entrée audio > Transmission :
      « Détection d'activité vocale » (ou « Appuyer pour parler » avec une touche).
+   - Son 3D : il suit ton personnage, là où il regarde (pas la caméra quand tu la fais tourner au
+     clic gauche). La voix est pleine tout près, baisse peu à peu, et s'éteint vers 55 mètres.
+     Il est réglé pour un casque ; avec des enceintes, si tu préfères : Afficher Mumble >
+     Configurer > Réglages > Sortie audio, partie Audio positionnel : décoche l'option casque.
    - Windows peut afficher « Windows a protégé votre ordinateur » : c'est une appli non signée.
      Clique sur « Informations complémentaires » puis « Exécuter quand même ». La source est
      dans le dossier compagnon (compiler.bat la recompile).

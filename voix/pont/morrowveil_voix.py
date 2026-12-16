@@ -25,7 +25,7 @@ import struct
 import time
 import unicodedata
 
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 log = logging.getLogger("pont")
 
 
@@ -732,6 +732,8 @@ class Pont:
         c.vu = "en_jeu"
         hote = self.conf.get("hote", "")
         if j.nom != c.nom and hote:
+            # distance où l'on se perd : l'appli y règle le silence du son 3D (avant le MUMBLE qui lance Mumble)
+            c.envoyer("SON3D\t%.1f" % self.cfg.dist_sortie)
             c.envoyer("MUMBLE\t%s\t%s\t%s\t%s\t%s" % (hote, self.conf.get("port_mumble", "64738"), j.nom,
                                                      self.conf.get("mdp_mumble", ""), self.cfg.canal_accueil))
             c.nom = j.nom
