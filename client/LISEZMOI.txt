@@ -1,33 +1,43 @@
 MORROWVEIL : VOIX DE PROXIMITÉ
 ==============================
 
-Tu entends seulement les joueurs proches de ton personnage. Avec l'appli Morrowveil Voix, le son
-est en 3D : la voix baisse avec la distance et vient de la bonne direction.
+Tu entends seulement les joueurs proches de ton personnage, et le son est en 3D : la voix baisse
+avec la distance et vient de la bonne direction.
 
-1. INSTALLER
-   - Mumble : https://www.mumble.info/downloads/ (lance-le une première fois pour régler ton micro).
-   - L'addon : copie le dossier AddOns\MorrowveilVoix dans
-     World of Warcraft\Interface\AddOns\  (coche « MorrowveilVoix » dans la liste des addons).
+1. INSTALLER L'ADDON
+   - Copie le dossier AddOns\MorrowveilVoix dans World of Warcraft\Interface\AddOns\
+     (coche « MorrowveilVoix » dans la liste des addons).
 
 2. EN JEU
    - Un bouton Voix apparaît près de la minicarte (ou tape /voix). La voix s'active toute seule.
-   - Clic gauche : panneau.  Clic droit : couper / réactiver.  L'infobulle dit qui tu entends.
+   - Clic gauche : panneau. Clic droit : couper ou réactiver. L'infobulle dit qui tu entends.
 
-3. SON 3D (recommandé) : MorrowveilVoix.exe
-   - Dans le panneau /voix, clique dans le champ « Son 3D » et fais Ctrl+C.
-   - Lance MorrowveilVoix.exe : il lit la clé, configure Mumble et le connecte avec le nom de ton
-     personnage. Son icône (un V violet) reste près de l'horloge.
-   - Si Mumble était déjà ouvert, quitte-le une fois quand l'appli le demande (clic droit sur
-     l'icône de Mumble > Quitter) : elle le configure et le relance.
+3. L'APPLI MorrowveilVoix.exe (Mumble inclus)
+   - Dans le panneau /voix, clique dans le champ de la clé et fais Ctrl+C.
+   - Lance MorrowveilVoix.exe. Il n'y a pas d'autre logiciel à installer :
+       - la première fois, l'appli télécharge Mumble (47 Mo, depuis son site officiel, empreinte
+         vérifiée) et le prépare pour elle seule : pas de droits administrateur, et ton propre
+         Mumble, si tu en as un, n'est pas touché ;
+       - dès que ton personnage est en jeu, elle lance Mumble sous son nom, rangé près de l'horloge ;
+       - elle gère le son 3D, et ferme Mumble quand tu la quittes.
+   - Son icône (un V violet) et celle de Mumble restent près de l'horloge.
+   - LA PREMIÈRE FOIS, Mumble demande d'accepter le certificat du serveur Morrowveil : réponds Oui.
+   - Micro et volume : clic droit sur l'icône Morrowveil > Afficher Mumble > Configurer > Réglages
+     (ou l'assistant audio). Par défaut, Mumble transmet quand tu parles, avec le micro par défaut
+     de Windows.
    - Windows peut afficher « Windows a protégé votre ordinateur » : c'est une appli non signée.
      Clique sur « Informations complémentaires » puis « Exécuter quand même ». La source est
      dans le dossier compagnon (compiler.bat la recompile).
 
 4. SANS L'APPLI
-   - Copie le lien Mumble du panneau (Ctrl+C), puis Windows+R, Ctrl+V, Entrée.
+   - Installe Mumble (https://www.mumble.info/downloads/).
+   - Copie le lien Mumble du panneau (Ctrl+C), puis Windows+R, Ctrl+V, Entrée. Tu as la proximité,
+     sans le son 3D.
    - Ou tape .voix en jeu : adresse, port, nom et mot de passe s'affichent dans la discussion.
 
 EN CAS DE SOUCI
-   - « Nom lié à un autre ordinateur » : tape .voix reset en jeu, puis reconnecte Mumble.
-   - Nouveau PC ou Mumble réinstallé : pareil, .voix reset.
-   - Hors jeu tu es dans le salon Accueil, où tu peux parler librement.
+   - « Nom lié à un autre ordinateur » : tape .voix reset en jeu, puis Reconnecter dans l'appli.
+   - Nouveau PC : pareil, .voix reset.
+   - Hors jeu, tu es dans le salon Accueil, où tu peux parler librement.
+   - Fichiers de l'appli : %LOCALAPPDATA%\MorrowveilVoix (Mumble) et %APPDATA%\MorrowveilVoix
+     (réglages et identité Mumble : garde-les pour toi).

@@ -712,9 +712,10 @@ voice_summary() {
       Ensuite la voix s'active ou se coupe toute seule selon ce menu (relecture toutes les 30 s).
 
   Côté joueurs (à leur donner, dossier client/ du dépôt GitHub) :
-    1. Installer Mumble (mumble.info) et l'addon MorrowveilVoix (dans Interface/AddOns).
+    1. Installer l'addon MorrowveilVoix (dans Interface/AddOns).
     2. En jeu : bouton Voix près de la minicarte (ou /voix). Il donne la clé de l'appli et le lien Mumble.
-    3. Pour le son 3D : lancer MorrowveilVoix.exe ; il lit la clé, configure Mumble et le connecte.
+    3. Lancer MorrowveilVoix.exe : il installe sa propre copie de Mumble (rien d'autre à installer),
+       la connecte sous le nom du personnage et gère le son 3D.
     Sans addon : la commande .voix donne l'adresse, le mot de passe et le code dans la discussion.
 
   Si ton hébergeur a un pare-feu externe (OVH, Hetzner, Scaleway...), ouvre-y aussi ces ports.

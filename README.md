@@ -61,7 +61,7 @@ MV_SERVER=1a2b3c4d MV_ACTION=install MV_CAP=80 MV_LOCALE=0 MV_YES=1 bash /opt/mo
 
 ### 4. Voix de proximité (optionnel)
 
-Dans le menu du script, choisis **7) Voix de proximité**, puis **1) Installer**. Le script crée le serveur Mumble et le pont dans docker, active la voix en jeu, et affiche ce qu'il faut donner aux joueurs : [client/MorrowveilVoix-joueur.zip](client/MorrowveilVoix-joueur.zip), qui contient l'addon, l'appli et le mode d'emploi. Détails dans [docs/06_voix.md](docs/06_voix.md).
+Dans le menu du script, choisis **7) Voix de proximité**, puis **1) Installer**. Le script crée le serveur Mumble et le pont dans docker, active la voix en jeu, et affiche ce qu'il faut donner aux joueurs : [client/MorrowveilVoix-joueur.zip](client/MorrowveilVoix-joueur.zip), qui contient l'addon, l'appli (avec son propre Mumble, rien d'autre à installer) et le mode d'emploi. Détails dans [docs/06_voix.md](docs/06_voix.md).
 
 ## Modifier le contenu
 

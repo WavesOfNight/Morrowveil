@@ -1,10 +1,15 @@
 // =============================================================================
-//  Morrowveil Voix : appli compagnon Windows (.NET Framework 4, C# 5)
+//  Morrowveil Voix : appli Windows tout-en-un (.NET Framework 4, C# 5)
 //
-//  - lit la clé mvvoix://hôte:port/CODE (presse-papiers, SavedVariables de l'addon,
-//    ou saisie), se connecte à la passerelle du serveur ;
-//  - configure Mumble pour le son 3D (audio positionnel + plugin « Link ») ;
-//  - lance Mumble connecté au serveur, sous le nom du personnage en jeu ;
+//  - installe sa propre copie de Mumble (client officiel, téléchargé une seule fois depuis
+//    GitHub et vérifié par son empreinte SHA-256), sans droits administrateur et sans
+//    toucher à un Mumble déjà installé sur le PC ;
+//  - lui donne son propre profil : son 3D, plugin « Link », identité (certificat) créée ici,
+//    pas d'assistant au premier lancement, rangé près de l'horloge ;
+//  - lit la clé mvvoix://hôte:port/CODE (presse-papiers, SavedVariables de l'addon, saisie)
+//    et se connecte à la passerelle du serveur ;
+//  - lance Mumble connecté sous le nom du personnage, le relance si on change de personnage,
+//    le ferme quand on quitte l'appli ;
 //  - écrit la position du personnage dans la mémoire partagée « MumbleLink »
 //    (20 fois par seconde, interpolée) : Mumble fait le son 3D tout seul.
 //
@@ -12,12 +17,14 @@
 // =============================================================================
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.IO.MemoryMappedFiles;
 using System.Linq;
+using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -30,16 +37,16 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Morrowveil Voix")]
-[assembly: AssemblyDescription("Voix de proximité du serveur Morrowveil : son 3D dans Mumble")]
+[assembly: AssemblyDescription("Voix de proximité du serveur Morrowveil : Mumble intégré et son 3D")]
 [assembly: AssemblyProduct("Morrowveil")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("2.0.0.0")]
+[assembly: AssemblyFileVersion("2.0.0.0")]
 
 namespace MorrowveilVoix
 {
     static class Program
     {
-        public const string VERSION = "1.0.0";
+        public const string VERSION = "2.0.0";
 
         [STAThread]
         static int Main(string[] args)
@@ -94,12 +101,17 @@ namespace MorrowveilVoix
 
     // -------------------------------------------------------------------------
     //  Réglages de l'appli : %APPDATA%\MorrowveilVoix\config.txt
+    //  (clé du serveur, connexion auto, identité Mumble : garde ce fichier pour toi)
     // -------------------------------------------------------------------------
     static class Reglages
     {
         static string Dossier
         {
-            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MorrowveilVoix"); }
+            get
+            {
+                return MumbleIntegre.Racine != null ? Path.Combine(MumbleIntegre.Racine, "appdata")   // tests
+                    : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MorrowveilVoix");
+            }
         }
 
         public static Dictionary<string, string> Lire()
@@ -156,7 +168,7 @@ namespace MorrowveilVoix
             return null;
         }
 
-        static string CheminProcessus(Process p)
+        public static string CheminProcessus(Process p)
         {
             IntPtr h = OpenProcess(0x1000, false, p.Id);   // PROCESS_QUERY_LIMITED_INFORMATION
             if (h == IntPtr.Zero) return null;
@@ -183,7 +195,7 @@ namespace MorrowveilVoix
                     if (exe != null) dossiers.Add(Path.GetDirectoryName(exe));
                 }
                 catch (InvalidOperationException) { }
-                catch (System.ComponentModel.Win32Exception) { }
+                catch (Win32Exception) { }
                 finally { p.Dispose(); }
             }
             foreach (var cle in new[] { @"SOFTWARE\WOW6432Node\Blizzard Entertainment\World of Warcraft",
@@ -326,86 +338,390 @@ namespace MorrowveilVoix
     }
 
     // -------------------------------------------------------------------------
-    //  Mumble : emplacement, réglages (son 3D), lancement
+    //  Encodage DER (ASN.1) minimal : certificat X.509 et PKCS#12
     // -------------------------------------------------------------------------
-    static class MumbleCfg
+    static class Der
     {
-        public const double DIST_MIN = 2.0, DIST_MAX = 35.0;   // mètres (le serveur regroupe à 40 yards)
-
-        public static string Exe()
+        public static byte[] Tlv(int tag, params byte[][] parties)
         {
+            int n = parties.Sum(p => p.Length);
+            var ms = new MemoryStream();
+            ms.WriteByte((byte)tag);
+            if (n < 0x80) ms.WriteByte((byte)n);
+            else
+            {
+                var l = new List<byte>();
+                for (int v = n; v > 0; v >>= 8) l.Insert(0, (byte)(v & 0xff));
+                ms.WriteByte((byte)(0x80 | l.Count));
+                ms.Write(l.ToArray(), 0, l.Count);
+            }
+            foreach (var p in parties) ms.Write(p, 0, p.Length);
+            return ms.ToArray();
+        }
+
+        public static byte[] Seq(params byte[][] p) { return Tlv(0x30, p); }
+        public static byte[] Set(params byte[][] p) { return Tlv(0x31, p); }
+        public static byte[] Ctx(int n, params byte[][] p) { return Tlv(0xA0 + n, p); }
+        public static byte[] Nul() { return new byte[] { 0x05, 0x00 }; }
+        public static byte[] Octets(byte[] b) { return Tlv(0x04, b); }
+        public static byte[] Bits(byte[] b) { return Tlv(0x03, new byte[] { 0 }, b); }
+        public static byte[] Utf8(string s) { return Tlv(0x0C, Encoding.UTF8.GetBytes(s)); }
+        public static byte[] Bmp(string s) { return Tlv(0x1E, Encoding.BigEndianUnicode.GetBytes(s)); }
+
+        // Entier positif (octets grand-boutistes, comme RSAParameters)
+        public static byte[] Entier(byte[] v)
+        {
+            int i = 0;
+            while (i < v.Length - 1 && v[i] == 0) i++;
+            var r = v.Skip(i).ToList();
+            if ((r[0] & 0x80) != 0) r.Insert(0, 0);
+            return Tlv(0x02, r.ToArray());
+        }
+
+        public static byte[] Entier(long n)
+        {
+            var b = BitConverter.GetBytes(n);
+            if (BitConverter.IsLittleEndian) Array.Reverse(b);
+            return Entier(b);
+        }
+
+        public static byte[] Oid(string oid)
+        {
+            var p = oid.Split('.').Select(s => ulong.Parse(s, CultureInfo.InvariantCulture)).ToArray();
+            var o = new List<byte> { (byte)(p[0] * 40 + p[1]) };
+            for (int i = 2; i < p.Length; i++)
+            {
+                var g = new List<byte>();
+                ulong v = p[i];
+                g.Insert(0, (byte)(v & 0x7f));
+                for (v >>= 7; v > 0; v >>= 7) g.Insert(0, (byte)(0x80 | (v & 0x7f)));
+                o.AddRange(g);
+            }
+            return Tlv(0x06, o.ToArray());
+        }
+
+        public static byte[] Date(DateTime t)
+        {
+            t = t.ToUniversalTime();
+            return t.Year < 2050
+                ? Tlv(0x17, Encoding.ASCII.GetBytes(t.ToString("yyMMddHHmmss", CultureInfo.InvariantCulture) + "Z"))
+                : Tlv(0x18, Encoding.ASCII.GetBytes(t.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture) + "Z"));
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    //  Identité Mumble : certificat client auto-signé + clé RSA 2048, au format que Mumble
+    //  range dans ses réglages (PKCS#12 sans mot de passe, en base64). Le serveur Morrowveil
+    //  lie ton compte à cette identité : elle est créée une fois puis gardée dans config.txt.
+    // -------------------------------------------------------------------------
+    static class Identite
+    {
+        const string RSA_CHIFFREMENT = "1.2.840.113549.1.1.1", SHA256_RSA = "1.2.840.113549.1.1.11", NOM_COMMUN = "2.5.4.3";
+        const string DONNEES = "1.2.840.113549.1.7.1", SAC_CLE = "1.2.840.113549.1.12.10.1.1", SAC_CERT = "1.2.840.113549.1.12.10.1.3";
+        const string CERT_X509 = "1.2.840.113549.1.9.22.1", ID_CLE_LOCALE = "1.2.840.113549.1.9.21", NOM_AFFICHE = "1.2.840.113549.1.9.20";
+        const string SHA1_OID = "1.3.14.3.2.26";
+        const int ITERATIONS = 2048;
+
+        public static string Nouvelle(string nom)
+        {
+            // fournisseur 24 = PROV_RSA_AES (signature SHA-256) ; clé éphémère, exportée ici
+            using (var rsa = new RSACryptoServiceProvider(2048, new CspParameters(24)))
+            {
+                rsa.PersistKeyInCsp = false;
+                var k = rsa.ExportParameters(true);
+                return Convert.ToBase64String(Pkcs12(Certificat(rsa, k, nom), ClePrivee(k)));
+            }
+        }
+
+        static byte[] AlgoRsa() { return Der.Seq(Der.Oid(RSA_CHIFFREMENT), Der.Nul()); }
+
+        static byte[] Aleatoire(int n)
+        {
+            var b = new byte[n];
+            using (var g = RandomNumberGenerator.Create()) g.GetBytes(b);
+            return b;
+        }
+
+        public static byte[] Certificat(RSACryptoServiceProvider rsa, RSAParameters k, string nom)
+        {
+            var serie = Aleatoire(16);
+            serie[0] = (byte)((serie[0] & 0x7f) | 0x01);
+            byte[] sujet = Der.Seq(Der.Set(Der.Seq(Der.Oid(NOM_COMMUN), Der.Utf8(nom))));
+            byte[] algoSig = Der.Seq(Der.Oid(SHA256_RSA), Der.Nul());
+            var maintenant = DateTime.UtcNow;
+            byte[] tbs = Der.Seq(
+                Der.Ctx(0, Der.Entier(2)),                                          // X.509 v3
+                Der.Entier(serie),
+                algoSig,
+                sujet,                                                              // émetteur = sujet
+                Der.Seq(Der.Date(maintenant.AddDays(-1)), Der.Date(maintenant.AddYears(20))),
+                sujet,
+                Der.Seq(AlgoRsa(), Der.Bits(Der.Seq(Der.Entier(k.Modulus), Der.Entier(k.Exponent)))));
+            return Der.Seq(tbs, algoSig, Der.Bits(rsa.SignData(tbs, "SHA256")));
+        }
+
+        public static byte[] ClePrivee(RSAParameters k)   // PKCS#8 PrivateKeyInfo
+        {
+            byte[] rsa = Der.Seq(Der.Entier(0), Der.Entier(k.Modulus), Der.Entier(k.Exponent), Der.Entier(k.D),
+                Der.Entier(k.P), Der.Entier(k.Q), Der.Entier(k.DP), Der.Entier(k.DQ), Der.Entier(k.InverseQ));
+            return Der.Seq(Der.Entier(0), AlgoRsa(), Der.Octets(rsa));
+        }
+
+        public static byte[] Pkcs12(byte[] cert, byte[] clePrivee)
+        {
+            byte[] idCle;
+            using (var h = SHA1.Create()) idCle = h.ComputeHash(cert);
+            byte[] attributs = Der.Set(
+                Der.Seq(Der.Oid(NOM_AFFICHE), Der.Set(Der.Bmp("Mumble Identity"))),
+                Der.Seq(Der.Oid(ID_CLE_LOCALE), Der.Set(Der.Octets(idCle))));
+            byte[] sacCle = Der.Seq(Der.Oid(SAC_CLE), Der.Ctx(0, clePrivee), attributs);
+            byte[] sacCert = Der.Seq(Der.Oid(SAC_CERT), Der.Ctx(0, Der.Seq(Der.Oid(CERT_X509), Der.Ctx(0, Der.Octets(cert)))), attributs);
+            byte[] coffre = Der.Seq(Der.Seq(Der.Oid(DONNEES), Der.Ctx(0, Der.Octets(Der.Seq(sacCle, sacCert)))));
+            // MAC avec le mot de passe vide (BMPString "" = 00 00), comme Mumble à l'export
+            byte[] sel = Aleatoire(8);
+            byte[] mac;
+            using (var h = new HMACSHA1(Kdf(3, new byte[] { 0, 0 }, sel, ITERATIONS, 20))) mac = h.ComputeHash(coffre);
+            byte[] donneesMac = Der.Seq(Der.Seq(Der.Seq(Der.Oid(SHA1_OID), Der.Nul()), Der.Octets(mac)), Der.Octets(sel), Der.Entier(ITERATIONS));
+            return Der.Seq(Der.Entier(3), Der.Seq(Der.Oid(DONNEES), Der.Ctx(0, Der.Octets(coffre))), donneesMac);
+        }
+
+        // Dérivation de clé PKCS#12 (RFC 7292, annexe B.2), avec SHA-1
+        public static byte[] Kdf(byte id, byte[] mdp, byte[] sel, int iterations, int n)
+        {
+            const int v = 64;
+            byte[] d = Enumerable.Repeat(id, v).ToArray();
+            byte[] i = Etendre(sel, v).Concat(Etendre(mdp, v)).ToArray();
+            var res = new List<byte>();
+            using (var h = SHA1.Create())
+            {
+                while (true)
+                {
+                    byte[] a = h.ComputeHash(d.Concat(i).ToArray());
+                    for (int r = 1; r < iterations; r++) a = h.ComputeHash(a);
+                    res.AddRange(a);
+                    if (res.Count >= n) break;
+                    byte[] b = Etendre(a, v);
+                    for (int j = 0; j < i.Length; j += v)
+                    {
+                        int retenue = 1;
+                        for (int k = v - 1; k >= 0; k--)
+                        {
+                            int s = i[j + k] + b[k] + retenue;
+                            i[j + k] = (byte)s;
+                            retenue = s >> 8;
+                        }
+                    }
+                }
+            }
+            return res.Take(n).ToArray();
+        }
+
+        static byte[] Etendre(byte[] b, int v)
+        {
+            if (b.Length == 0) return new byte[0];
+            var r = new byte[v * ((b.Length + v - 1) / v)];
+            for (int k = 0; k < r.Length; k++) r[k] = b[k % b.Length];
+            return r;
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    //  Mumble intégré : copie privée du client officiel dans %LOCALAPPDATA%\MorrowveilVoix
+    // -------------------------------------------------------------------------
+    static class MumbleIntegre
+    {
+        public const string VERSION = "1.5.939";
+        public const string URL = "https://github.com/mumble-voip/mumble/releases/download/v1.5.939/mumble_client-1.5.939.x64.exe";
+        public const string SHA256_INSTALLEUR = "a0647c20db59eedaa0e3696246c12d5daf9a2e1f1b15e145341621a9724108fe";
+        public const long TAILLE = 49424160;
+        public const double DIST_MIN = 2.0, DIST_MAX = 35.0;   // mètres (le serveur regroupe à 40 yards)
+        // runtime Visual C++ dont mumble.exe a besoin, posé à côté de lui (déploiement « app-local »)
+        static readonly string[] DLL_VC = { "msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll" };
+
+        public static string Racine { get; set; }   // pour les tests
+
+        public static string Base
+        {
+            get { return Racine ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MorrowveilVoix"); }
+        }
+        public static string Dossier { get { return Path.Combine(Base, "Mumble-" + VERSION); } }
+        public static string Exe { get { return Path.Combine(Dossier, "mumble.exe"); } }
+        public static string FichierReglages { get { return Path.Combine(Dossier, "mumble_settings.json"); } }
+        public static string LinkDll { get { return Path.Combine(Dossier, "plugins", "link.dll"); } }
+
+        public static bool Installe()
+        {
+            return File.Exists(Path.Combine(Dossier, "morrowveil.ok")) && File.Exists(Exe) && File.Exists(LinkDll)
+                && DLL_VC.All(d => File.Exists(Path.Combine(Dossier, d)));
+        }
+
+        // --- installation : téléchargement, vérification, extraction (aucun droit administrateur) ---
+        public static void Installer(Action<string> progres, string installeurLocal)
+        {
+            if (!Environment.Is64BitOperatingSystem) throw new InvalidOperationException("Mumble demande Windows 64 bits");
+            string travail = Path.Combine(Base, "installation");
+            Effacer(travail);
+            Directory.CreateDirectory(travail);
             try
             {
-                using (var k = Registry.ClassesRoot.OpenSubKey(@"mumble\shell\open\command"))
+                string installeur = Path.Combine(travail, "mumble_client.exe");
+                if (installeurLocal != null) File.Copy(installeurLocal, installeur);
+                else Telecharger(URL, installeur, progres);
+                progres("Vérification de Mumble...");
+                if (Sha256(installeur) != SHA256_INSTALLEUR)
+                    throw new InvalidDataException("le fichier reçu n'est pas l'installateur officiel de Mumble " + VERSION + " (empreinte différente)");
+
+                // L'installateur officiel (WiX Burn) porte un cabinet : a0 = Mumble (MSI), a1 = runtime Visual C++
+                progres("Extraction de Mumble...");
+                string paquets = Path.Combine(travail, "paquets");
+                Directory.CreateDirectory(paquets);
+                string cab = Path.Combine(travail, "paquets.cab");
+                ExtraireCabinet(installeur, 1, cab);
+                Expand(cab, "a0", paquets);
+                Expand(cab, "a1", paquets);
+                string msi = Path.Combine(travail, "mumble.msi");
+                File.Move(Path.Combine(paquets, "a0"), msi);
+                string extrait = Path.Combine(travail, "msi");
+                // installation « administrative » : extrait seulement les fichiers, sans rien inscrire dans Windows
+                Executer(Path.Combine(Environment.SystemDirectory, "msiexec.exe"),
+                    "/a \"" + msi + "\" /qn TARGETDIR=\"" + extrait + "\"", 300000);
+                string client = Path.Combine(extrait, "ProgramFiles64Folder", "Mumble", "client");
+                if (!File.Exists(Path.Combine(client, "mumble.exe"))) throw new InvalidDataException("mumble.exe absent de l'installateur");
+
+                progres("Préparation du runtime Visual C++...");
+                string vcCab = Path.Combine(travail, "vc.cab");
+                ExtraireCabinet(Path.Combine(paquets, "a1"), 1, vcCab);
+                string vc = Path.Combine(travail, "vc");
+                Directory.CreateDirectory(vc);
+                Expand(vcCab, "a12", vc);   // cabinet du paquet « vc_runtimeMinimum_x64 »
+                string vcDll = Path.Combine(travail, "vcdll");
+                Directory.CreateDirectory(vcDll);
+                Expand(Path.Combine(vc, "a12"), "*", vcDll);
+
+                string tmp = Dossier + ".tmp";
+                Effacer(tmp);
+                Directory.CreateDirectory(Path.Combine(tmp, "plugins"));
+                foreach (var f in new[] { "mumble.exe", "speexdsp.dll", "renamenoise.dll" })
+                    File.Copy(Path.Combine(client, f), Path.Combine(tmp, f));
+                // seul le plugin Link : les autres (dont « wow ») lisent la mémoire des jeux et prendraient sa place
+                File.Copy(Path.Combine(client, "plugins", "link.dll"), Path.Combine(tmp, "plugins", "link.dll"));
+                CopierDossier(Path.Combine(client, "licenses"), Path.Combine(tmp, "licenses"));
+                foreach (var dll in DLL_VC)
                 {
-                    string exe = CheminDeCommande(k == null ? null : k.GetValue("") as string);
-                    if (exe != null && File.Exists(exe)) return exe;
+                    string src = Path.Combine(vcDll, dll + "_amd64");
+                    if (!File.Exists(src)) throw new InvalidDataException(dll + " absent du runtime Visual C++");
+                    File.Copy(src, Path.Combine(tmp, dll));
+                }
+                if (File.Exists(FichierReglages)) File.Copy(FichierReglages, Path.Combine(tmp, "mumble_settings.json"));
+                File.WriteAllText(Path.Combine(tmp, "morrowveil.ok"), VERSION + "\n");
+                Effacer(Dossier);
+                Directory.Move(tmp, Dossier);
+            }
+            finally
+            {
+                try { Effacer(travail); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+        }
+
+        static void Telecharger(string url, string dest, Action<string> progres)
+        {
+            ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;   // TLS 1.2
+            var req = (HttpWebRequest)WebRequest.Create(url);
+            req.UserAgent = "MorrowveilVoix/" + Program.VERSION;
+            req.Timeout = 30000;
+            req.ReadWriteTimeout = 60000;
+            using (var rep = req.GetResponse())
+            using (var src = rep.GetResponseStream())
+            using (var f = File.Create(dest))
+            {
+                long total = rep.ContentLength > 0 ? rep.ContentLength : TAILLE, recu = 0;
+                int dernier = -1, n;
+                var buf = new byte[81920];
+                while ((n = src.Read(buf, 0, buf.Length)) > 0)
+                {
+                    f.Write(buf, 0, n);
+                    recu += n;
+                    if (recu > TAILLE * 2) throw new InvalidDataException("téléchargement anormalement gros");
+                    int pc = (int)Math.Min(100, recu * 100 / total);
+                    if (pc != dernier)
+                    {
+                        dernier = pc;
+                        progres(string.Format("Téléchargement de Mumble : {0} % ({1} / {2} Mo)", pc, recu / 1048576, total / 1048576));
+                    }
                 }
             }
-            catch (System.Security.SecurityException) { }
-            foreach (var racine in new[] { Environment.GetEnvironmentVariable("ProgramW6432"),
-                                           Environment.GetEnvironmentVariable("ProgramFiles"),
-                                           Environment.GetEnvironmentVariable("ProgramFiles(x86)") })
+        }
+
+        public static string Sha256(string fichier)
+        {
+            using (var h = SHA256.Create())
+            using (var f = File.OpenRead(fichier))
+                return string.Concat(h.ComputeHash(f).Select(b => b.ToString("x2")).ToArray());
+        }
+
+        // Cabinets Microsoft (« MSCF ») contenus dans un fichier : position et taille
+        public static List<long[]> Cabinets(byte[] d)
+        {
+            var res = new List<long[]>();
+            for (int i = 0; i + 36 <= d.Length; i++)
             {
-                if (string.IsNullOrEmpty(racine)) continue;
-                foreach (var rel in new[] { @"Mumble\client\mumble.exe", @"Mumble\mumble.exe" })
-                {
-                    string p = Path.Combine(racine, rel);
-                    if (File.Exists(p)) return p;
-                }
+                if (d[i] != 'M' || d[i + 1] != 'S' || d[i + 2] != 'C' || d[i + 3] != 'F' || d[i + 4] != 0 || d[i + 5] != 0
+                    || d[i + 6] != 0 || d[i + 7] != 0 || d[i + 24] != 3 || d[i + 25] != 1)
+                    continue;
+                long taille = BitConverter.ToUInt32(d, i + 8);
+                if (taille < 36 || taille > d.Length - i) continue;
+                res.Add(new[] { (long)i, taille });
+                i += (int)taille - 1;
             }
-            return null;
-        }
-
-        public static string CheminDeCommande(string cmd)
-        {
-            if (string.IsNullOrEmpty(cmd)) return null;
-            cmd = cmd.Trim();
-            if (cmd.StartsWith("\""))
-            {
-                int fin = cmd.IndexOf('"', 1);
-                return fin > 1 ? cmd.Substring(1, fin - 1) : null;
-            }
-            int i = cmd.IndexOf(".exe", StringComparison.OrdinalIgnoreCase);
-            return i > 0 ? cmd.Substring(0, i + 4) : null;
-        }
-
-        public static bool EnCours()
-        {
-            var l = Process.GetProcessesByName("mumble");
-            foreach (var p in l) p.Dispose();
-            return l.Length > 0;
-        }
-
-        public static string Reglages(string exe)
-        {
-            var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            var roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-            var candidats = new List<string>();
-            if (exe != null) candidats.Add(Path.Combine(Path.GetDirectoryName(exe), "mumble_settings.json"));
-            candidats.Add(Path.Combine(local, "Mumble", "Mumble", "mumble_settings.json"));
-            candidats.Add(Path.Combine(roaming, "Mumble", "Mumble", "mumble_settings.json"));
-            candidats.Add(Path.Combine(local, "Mumble", "mumble_settings.json"));
-            candidats.Add(Path.Combine(roaming, "Mumble", "mumble_settings.json"));
-            return candidats.FirstOrDefault(File.Exists);
-        }
-
-        public static List<string> LinkDlls(string exe)
-        {
-            var res = new List<string>();
-            if (exe == null) return res;
-            string dossier = Path.Combine(Path.GetDirectoryName(exe), "plugins");
-            if (!Directory.Exists(dossier)) return res;
-            foreach (var f in Directory.GetFiles(dossier, "*.dll"))
-                if (string.Equals(Path.GetFileName(f), "link.dll", StringComparison.OrdinalIgnoreCase)) res.Add(Path.GetFullPath(f));
             return res;
         }
 
-        static bool EstLink(string chemin)
+        static void ExtraireCabinet(string fichier, int rang, string dest)
         {
-            return chemin != null && chemin.Replace('\\', '/').EndsWith("/link.dll", StringComparison.OrdinalIgnoreCase);
+            var d = File.ReadAllBytes(fichier);
+            var cabs = Cabinets(d);
+            if (cabs.Count <= rang) throw new InvalidDataException("structure de l'installateur inattendue (" + Path.GetFileName(fichier) + ")");
+            using (var f = File.Create(dest)) f.Write(d, (int)cabs[rang][0], (int)cabs[rang][1]);
         }
 
+        static void Expand(string cab, string quoi, string dest)
+        {
+            Executer(Path.Combine(Environment.SystemDirectory, "expand.exe"), "-F:" + quoi + " \"" + cab + "\" \"" + dest + "\"", 120000);
+            if (quoi != "*" && !File.Exists(Path.Combine(dest, quoi)))
+                throw new InvalidDataException("« " + quoi + " » absent de " + Path.GetFileName(cab));
+        }
+
+        static void Executer(string exe, string args, int delai)
+        {
+            using (var p = Process.Start(new ProcessStartInfo(exe, args) { UseShellExecute = false, CreateNoWindow = true }))
+            {
+                if (!p.WaitForExit(delai))
+                {
+                    try { p.Kill(); }
+                    catch (InvalidOperationException) { }
+                    throw new TimeoutException(Path.GetFileName(exe) + " ne répond pas");
+                }
+                if (p.ExitCode != 0)
+                    throw new InvalidOperationException(Path.GetFileName(exe) + " a échoué (code " + p.ExitCode
+                        + (p.ExitCode == 1618 ? " : une autre installation Windows est en cours, réessaie dans un moment" : "") + ")");
+            }
+        }
+
+        static void CopierDossier(string src, string dest)
+        {
+            if (!Directory.Exists(src)) return;
+            Directory.CreateDirectory(dest);
+            foreach (var f in Directory.GetFiles(src)) File.Copy(f, Path.Combine(dest, Path.GetFileName(f)));
+        }
+
+        static void Effacer(string dossier)
+        {
+            if (Directory.Exists(dossier)) Directory.Delete(dossier, true);
+        }
+
+        // --- profil Mumble (mumble_settings.json à côté de mumble.exe, passé aussi par -c) ---
         public static string Sha1(string s)
         {
             using (var h = SHA1.Create())
@@ -429,83 +745,66 @@ namespace MorrowveilVoix
             return s;
         }
 
-        static bool Vrai(Dictionary<string, object> d, string cle)
+        // Notifications de Mumble par type de message (Log::MsgType) : 0x01 journal, 0x02 synthèse vocale,
+        // 0x04 bulle, 0x20 limitée si beaucoup de monde. Les arrivées, départs et déplacements (le serveur
+        // déplace souvent les joueurs) restent dans le journal, sans bulle.
+        public static Dictionary<string, object> Notifications()
         {
-            object v;
-            return d != null && d.TryGetValue(cle, out v) && v is bool && (bool)v;
+            var t = new Dictionary<string, object>();
+            for (int i = 0; i <= 31; i++) t[i.ToString(CultureInfo.InvariantCulture)] = 0x27;
+            t["2"] = 0x05;
+            foreach (int i in new[] { 6, 7, 16, 17, 24, 25, 26, 27 }) t[i.ToString(CultureInfo.InvariantCulture)] = 0x01;
+            return t;
         }
 
-        public static bool EstConfigure(string fichier)
+        public static void PreparerReglages(string identite)
         {
+            Dictionary<string, object> r = null;
             try
             {
-                var racine = Json().DeserializeObject(File.ReadAllText(fichier, Encoding.UTF8)) as Dictionary<string, object>;
-                if (racine == null) return false;
-                object v;
-                var pa = racine.TryGetValue("positional_audio", out v) ? v as Dictionary<string, object> : null;
-                if (!Vrai(pa, "enable_positional_audio") || !Vrai(pa, "transmit_position")) return false;
-                var plugins = racine.TryGetValue("plugins", out v) ? v as Dictionary<string, object> : null;
-                if (plugins == null) return false;
-                foreach (var e in plugins.Values.OfType<Dictionary<string, object>>())
-                {
-                    object chemin;
-                    if (e.TryGetValue("path", out chemin) && EstLink(chemin as string) && Vrai(e, "enabled") && Vrai(e, "positional_data_enabled"))
-                        return true;
-                }
-                return false;
+                if (File.Exists(FichierReglages))
+                    r = Json().DeserializeObject(File.ReadAllText(FichierReglages, Encoding.UTF8)) as Dictionary<string, object>;
             }
-            catch (Exception) { return false; }
-        }
+            catch (ArgumentException) { }
+            catch (InvalidOperationException) { }
+            if (r == null) r = new Dictionary<string, object>();   // réglages de Mumble modifiés par le joueur (micro...) conservés
 
-        // Active l'audio positionnel et le plugin Link (Mumble doit être fermé : il réécrit ce fichier en quittant)
-        public static void Configurer(string fichier, string exe)
-        {
-            string texte = File.ReadAllText(fichier, Encoding.UTF8);
-            var racine = Json().DeserializeObject(texte) as Dictionary<string, object>;
-            if (racine == null) throw new InvalidDataException("mumble_settings.json illisible");
-            string sauvegarde = fichier + ".avant-morrowveil";
-            if (!File.Exists(sauvegarde)) File.Copy(fichier, sauvegarde);
-
-            var pa = Sous(racine, "positional_audio");
+            r["settings_version"] = 1;
+            r["certificate"] = identite;
+            r["mumble_has_quit_normally"] = true;
+            var divers = Sous(r, "misc");
+            divers["audio_wizard_has_been_shown"] = true;
+            divers["viewed_server_ping_consent_message"] = true;
+            var ui = Sous(r, "ui");
+            ui["hide_in_tray"] = true;
+            ui["quit_behavior"] = "AlwaysQuit";
+            ui["send_usage_statistics"] = false;
+            ui["disable_public_server_list"] = true;   // pas de liste publique : ni question ni envoi de ton adresse IP
+            var maj = Sous(r, "update");
+            maj["check_for_updates"] = false;
+            maj["check_for_plugin_updates"] = false;
+            var pa = Sous(r, "positional_audio");
             pa["enable_positional_audio"] = true;
             pa["transmit_position"] = true;
             pa["minimum_distance"] = DIST_MIN;
             pa["maximum_distance"] = DIST_MAX;
             pa["minimum_volume"] = 0.0;
             if (!pa.ContainsKey("bloom")) pa["bloom"] = 0.5;
+            // Mumble indexe ses plugins par SHA-1 du chemin (séparateurs « / » de Qt) ; on écrit les deux formes
+            var plugins = new Dictionary<string, object>();
+            string dll = Path.GetFullPath(LinkDll);
+            foreach (var variante in new[] { dll.Replace('\\', '/'), dll })
+            {
+                plugins[Sha1(variante)] = new Dictionary<string, object> {
+                    { "path", variante }, { "enabled", true }, { "positional_data_enabled", true }, { "keyboard_monitoring_allowed", false } };
+            }
+            r["plugins"] = plugins;
+            Sous(r, "messages")["traits"] = Notifications();
 
-            var plugins = Sous(racine, "plugins");
-            foreach (var e in plugins.Values.OfType<Dictionary<string, object>>())
-            {
-                object chemin;
-                if (e.TryGetValue("path", out chemin) && EstLink(chemin as string))
-                {
-                    e["enabled"] = true;
-                    e["positional_data_enabled"] = true;
-                }
-            }
-            foreach (var dll in LinkDlls(exe))
-            {
-                // Mumble indexe ses plugins par SHA-1 du chemin (séparateurs « / » de Qt) ; les entrées
-                // qui ne correspondent à aucun plugin sont ignorées, on écrit donc les deux formes.
-                foreach (var variante in new[] { dll.Replace('\\', '/'), dll.Replace('/', '\\') })
-                {
-                    string cle = Sha1(variante);
-                    object v;
-                    var e = plugins.TryGetValue(cle, out v) ? v as Dictionary<string, object> : null;
-                    if (e == null)
-                    {
-                        e = new Dictionary<string, object> { { "path", variante }, { "keyboard_monitoring_allowed", false } };
-                        plugins[cle] = e;
-                    }
-                    e["enabled"] = true;
-                    e["positional_data_enabled"] = true;
-                }
-            }
-            string tmp = fichier + ".tmp";
-            File.WriteAllText(tmp, Json().Serialize(racine), new UTF8Encoding(false));
-            File.Copy(tmp, fichier, true);
-            File.Delete(tmp);
+            string tmp = FichierReglages + ".tmp";
+            File.WriteAllText(tmp, Json().Serialize(r), new UTF8Encoding(false));
+            if (File.Exists(FichierReglages)) File.Replace(tmp, FichierReglages, null);
+            else File.Move(tmp, FichierReglages);
         }
 
         public static string Url(string hote, string port, string nom, string mdp, string salon)
@@ -514,12 +813,164 @@ namespace MorrowveilVoix
                 Uri.EscapeDataString(nom), Uri.EscapeDataString(mdp ?? ""), hote, port, Uri.EscapeDataString(salon ?? ""));
         }
 
-        public static void Lancer(string exe, string url)
+        // --- processus et fenêtres ---
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct STARTUPINFO
         {
-            if (exe != null)
-                Process.Start(new ProcessStartInfo(exe, "\"" + url + "\"") { UseShellExecute = false });
-            else
-                Process.Start(url);   // gestionnaire d'URL mumble:// de Windows
+            public int cb;
+            public string lpReserved, lpDesktop, lpTitle;
+            public int dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags;
+            public short wShowWindow, cbReserved2;
+            public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct PROCESS_INFORMATION
+        {
+            public IntPtr hProcess, hThread;
+            public int dwProcessId, dwThreadId;
+        }
+
+        delegate bool EnumProc(IntPtr h, IntPtr l);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern bool CreateProcess(string app, StringBuilder cmd, IntPtr pa, IntPtr ta, bool heriter, int flags,
+            IntPtr env, string dossier, ref STARTUPINFO si, out PROCESS_INFORMATION pi);
+        [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+        [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr l);
+        [DllImport("user32.dll")] static extern int GetWindowThreadProcessId(IntPtr h, out int pid);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+        [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+        [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
+        [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
+        [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+        [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, int cmd);
+
+        public sealed class Fen
+        {
+            public IntPtr H;
+            public string Classe, Titre;
+            public bool Visible, Dialogue;   // Dialogue : fenêtre qui a une propriétaire (boîte de dialogue, question)
+            public bool Qt { get { return Classe.StartsWith("Qt") && Classe.EndsWith("QWindowIcon"); } }
+            public override string ToString()
+            {
+                return string.Format("[{0}] « {1} »{2}{3}", Classe, Titre, Dialogue ? " dialogue" : "", Visible ? " visible" : "");
+            }
+        }
+
+        // Lance Mumble réduit et sans prendre le focus (le jeu reste au premier plan) ; -m : une instance
+        // à part, même si le joueur a un autre Mumble ouvert ; -c : notre profil
+        public static Process Lancer(string url)
+        {
+            var cmd = new StringBuilder("\"" + Exe + "\" -m -c \"" + FichierReglages + "\"");
+            if (url != null) cmd.Append(" \"" + url + "\"");
+            var si = new STARTUPINFO();
+            si.cb = Marshal.SizeOf(si);
+            si.dwFlags = 1;          // STARTF_USESHOWWINDOW
+            si.wShowWindow = 7;      // SW_SHOWMINNOACTIVE
+            PROCESS_INFORMATION pi;
+            if (!CreateProcess(null, cmd, IntPtr.Zero, IntPtr.Zero, false, 0, IntPtr.Zero, Dossier, ref si, out pi))
+                throw new Win32Exception();
+            try { return Process.GetProcessById(pi.dwProcessId); }
+            finally
+            {
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+            }
+        }
+
+        // Notre Mumble s'il tourne déjà (par exemple après un redémarrage de l'appli)
+        public static Process Trouver()
+        {
+            string notre = Path.GetFullPath(Exe);
+            Process res = null;
+            foreach (var p in Process.GetProcessesByName("mumble"))
+            {
+                string chemin = null;
+                try { chemin = Recherche.CheminProcessus(p); }
+                catch (InvalidOperationException) { }
+                if (res == null && chemin != null && string.Equals(Path.GetFullPath(chemin), notre, StringComparison.OrdinalIgnoreCase)) res = p;
+                else p.Dispose();
+            }
+            return res;
+        }
+
+        public static List<Fen> Fenetres(int pid)
+        {
+            var res = new List<Fen>();
+            EnumWindows((h, l) =>
+            {
+                int p;
+                GetWindowThreadProcessId(h, out p);
+                if (p == pid)
+                {
+                    var c = new StringBuilder(256);
+                    var t = new StringBuilder(512);
+                    GetClassName(h, c, c.Capacity);
+                    GetWindowText(h, t, t.Capacity);
+                    res.Add(new Fen { H = h, Classe = c.ToString(), Titre = t.ToString(), Visible = IsWindowVisible(h),
+                                      Dialogue = GetWindow(h, 4) != IntPtr.Zero });   // GW_OWNER
+                }
+                return true;
+            }, IntPtr.Zero);
+            return res;
+        }
+
+        // Fenêtre principale de Mumble : fenêtre Qt sans propriétaire dont le titre commence par « Mumble »
+        // (ses questions portent aussi le titre « Mumble », mais elles lui appartiennent)
+        public static Fen Principale(Process p)
+        {
+            return Fenetres(p.Id).FirstOrDefault(f => f.Qt && !f.Dialogue && f.Titre.StartsWith("Mumble", StringComparison.Ordinal));
+        }
+
+        // Boîtes de dialogue de Mumble à l'écran ; la première fois, c'est la question
+        // « accepter le certificat du serveur ? »
+        public static List<Fen> Questions(Process p)
+        {
+            return Fenetres(p.Id).Where(f => f.Qt && f.Dialogue && f.Visible).ToList();
+        }
+
+        public static bool Question(Process p)
+        {
+            return Questions(p).Count > 0;
+        }
+
+        // Montre la fenêtre de Mumble rangée près de l'horloge : un second mumble.exe (sans -m) demande
+        // à l'instance ouverte de se montrer (requête « focus » de Mumble), puis se ferme aussitôt
+        public static bool Montrer(Process p)
+        {
+            if (p == null || Principale(p) == null) return false;
+            try
+            {
+                using (var second = Process.Start(new ProcessStartInfo(Exe, "-c \"" + FichierReglages + "\"")
+                    { UseShellExecute = false, WorkingDirectory = Dossier }))
+                {
+                    second.WaitForExit(5000);
+                }
+            }
+            catch (Win32Exception) { return false; }
+            var f = Principale(p);
+            if (f != null && f.Visible) SetForegroundWindow(f.H);
+            return f != null && f.Visible;
+        }
+
+        // Ferme Mumble proprement (il enregistre ses réglages et quitte le serveur), sinon de force
+        public static void Fermer(Process p, int delai)
+        {
+            try
+            {
+                if (p.HasExited) return;
+                // une question ouverte bloque la fermeture : on la ferme d'abord (équivaut à « Non » / Échap)
+                foreach (var q in Questions(p)) PostMessage(q.H, 0x0010, IntPtr.Zero, IntPtr.Zero);   // WM_CLOSE
+                if (Question(p)) Thread.Sleep(400);
+                var f = Principale(p);
+                if (f != null) PostMessage(f.H, 0x0010, IntPtr.Zero, IntPtr.Zero);
+                if (f == null || !p.WaitForExit(delai)) p.Kill();
+                p.WaitForExit(3000);
+            }
+            catch (InvalidOperationException) { }
+            catch (Win32Exception) { }
         }
     }
 
@@ -649,14 +1100,16 @@ namespace MorrowveilVoix
         string contexte = "";
         DateTime tCible;
         bool lienSignale;
-
-        // Mumble
-        string exe, fichierReglages;
-        bool mumbleEnCours, mumbleConfigure;
-        bool attenteFermeture, fermeParJoueur, conseilDonne;
-        DateTime dernierLancement = DateTime.MinValue;
-        string dernierNom;
         DateTime dernierPing = DateTime.Now;
+
+        // Mumble intégré
+        bool installe;
+        volatile string installation;   // progression, null si aucune installation en cours
+        string erreurInstallation;
+        Process mumble;
+        string nomLance;
+        DateTime dernierLancement = DateTime.MinValue;
+        bool fermeParJoueur, attenteSignalee;
 
         public Appli(string[] args)
         {
@@ -674,14 +1127,13 @@ namespace MorrowveilVoix
             menu.Items.Add(miEtat);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("Ouvrir la fenêtre", null, (s, e) => Montrer());
-            menu.Items.Add("Ouvrir Mumble (connexion)", null, (s, e) => LancerMumble(true));
-            menu.Items.Add("Configurer Mumble (son 3D)", null, (s, e) => ConfigurerMaintenant(true));
+            menu.Items.Add("Afficher Mumble (micro, volume)", null, (s, e) => AfficherMumble());
+            menu.Items.Add("Reconnecter Mumble", null, (s, e) => Reconnecter());
             miAuto = new ToolStripMenuItem("Connecter Mumble automatiquement") { Checked = auto, CheckOnClick = true };
             miAuto.CheckedChanged += (s, e) => DefinirAuto(miAuto.Checked);
             menu.Items.Add(miAuto);
-            menu.Items.Add("Télécharger Mumble", null, (s, e) => Ouvrir("https://www.mumble.info/downloads/"));
             menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add("Quitter", null, (s, e) => Quitter());
+            menu.Items.Add("Quitter (ferme aussi Mumble)", null, (s, e) => Quitter());
 
             icone = new NotifyIcon { Icon = Dessin.Icone(), Text = "Morrowveil Voix", Visible = true, ContextMenuStrip = menu };
             icone.DoubleClick += (s, e) => Montrer();
@@ -695,12 +1147,15 @@ namespace MorrowveilVoix
             lent.Tick += (s, e) => Surveiller();
             lent.Start();
 
+            installe = MumbleIntegre.Installe();
+            if (!installe) InstallerMumble();
+
             if (cle == null) cle = Recherche.PressePapiers() ?? Recherche.SavedVariables();
             if (cle != null)
             {
                 Enregistrer(cle);
                 passerelle.Demarrer(cle);
-                Bulle("Morrowveil Voix est lancé. Je connecte Mumble dès que ton personnage est en jeu.");
+                if (installe) Bulle("Morrowveil Voix est lancé. Je connecte Mumble dès que ton personnage est en jeu.");
             }
             else
             {
@@ -738,6 +1193,18 @@ namespace MorrowveilVoix
             Reglages.Ecrire(reglages);
         }
 
+        string IdentiteMumble()
+        {
+            string v;
+            if (!reglages.TryGetValue("identite", out v) || v.Length < 500)
+            {
+                v = Identite.Nouvelle("Morrowveil");
+                reglages["identite"] = v;
+                Reglages.Ecrire(reglages);
+            }
+            return v;
+        }
+
         void Montrer()
         {
             fenetre.Rafraichir();
@@ -753,19 +1220,48 @@ namespace MorrowveilVoix
             icone.ShowBalloonTip(6000);
         }
 
-        static void Ouvrir(string url)
-        {
-            try { Process.Start(url); }
-            catch (Exception) { }
-        }
-
         void Deconnecte()
         {
             connecte = false;
             enJeu = false;
-            nomPerso = null;
             etatVoix = salonVoix = "";
             cible = depart = rendu = null;
+        }
+
+        // --- installation de Mumble (une fois, en arrière-plan) ---
+        public void InstallerMumble()
+        {
+            if (installation != null) return;
+            installation = "Préparation de Mumble...";
+            erreurInstallation = null;
+            Bulle("Première utilisation : je télécharge Mumble (47 Mo, depuis son site officiel) et je le prépare. Rien à faire.");
+            var t = new Thread(() =>
+            {
+                string err = null;
+                try { MumbleIntegre.Installer(s => installation = s, null); }
+                catch (Exception e) { err = e.Message; }
+                try { fenetre.BeginInvoke(new Action(() => FinInstallation(err))); }
+                catch (InvalidOperationException) { }
+            }) { IsBackground = true, Name = "installation" };
+            t.Start();
+        }
+
+        void FinInstallation(string err)
+        {
+            installation = null;
+            installe = MumbleIntegre.Installe();
+            if (err != null || !installe)
+            {
+                erreurInstallation = "Préparation de Mumble impossible : " + (err ?? "fichiers manquants")
+                    + ". Vérifie ta connexion internet, puis bouton Réessayer.";
+                Bulle(erreurInstallation);
+                Montrer();
+            }
+            else
+            {
+                Bulle("Mumble est prêt. Il se connecte tout seul quand ton personnage est en jeu.");
+            }
+            Surveiller();
         }
 
         // --- messages de la passerelle ---
@@ -812,6 +1308,7 @@ namespace MorrowveilVoix
                 case "VOIX":
                     etatVoix = p.Length > 1 ? p[1] : "";
                     salonVoix = p.Length > 2 ? p[2] : "";
+                    if (etatVoix == "lie") attenteSignalee = false;
                     break;
             }
             fenetre.Rafraichir();
@@ -862,6 +1359,7 @@ namespace MorrowveilVoix
             {
                 erreur = "Mémoire MumbleLink indisponible : " + e.Message;
             }
+            bool mumbleEnCours = mumble != null;
             bool actif = lien.Actif && mumbleEnCours;
             if (actif != lienSignale || (DateTime.Now - dernierPing).TotalSeconds >= 20)
             {
@@ -872,7 +1370,7 @@ namespace MorrowveilVoix
             }
         }
 
-        // --- surveillance de Mumble : 1 fois par seconde ---
+        // --- surveillance : 1 fois par seconde ---
         void Surveiller()
         {
             if (cle == null)
@@ -885,112 +1383,107 @@ namespace MorrowveilVoix
                     Bulle("Clé trouvée dans le presse-papiers : connexion au serveur.");
                 }
             }
-            exe = MumbleCfg.Exe();
-            bool avant = mumbleEnCours;
-            mumbleEnCours = MumbleCfg.EnCours();
-            fichierReglages = MumbleCfg.Reglages(exe);
-            mumbleConfigure = fichierReglages != null && MumbleCfg.EstConfigure(fichierReglages);
 
-            if (avant && !mumbleEnCours)
+            if (mumble != null)
             {
-                if (attenteFermeture)
+                bool fini;
+                try { fini = mumble.HasExited; }
+                catch (InvalidOperationException) { fini = true; }
+                if (fini)
                 {
-                    attenteFermeture = false;
-                    if (ConfigurerMaintenant(false) && enJeu) LancerMumble(true);
-                }
-                else if (enJeu)
-                {
-                    fermeParJoueur = true;
-                    Bulle("Mumble fermé : je ne le relance pas. Clic droit sur mon icône > Ouvrir Mumble pour revenir.");
-                }
-            }
-
-            if (exe != null && !mumbleConfigure)
-            {
-                if (!mumbleEnCours && fichierReglages != null)
-                {
-                    ConfigurerMaintenant(false);
-                }
-                else if (mumbleEnCours && !attenteFermeture)
-                {
-                    attenteFermeture = true;
-                    if (!conseilDonne)
+                    mumble.Dispose();
+                    mumble = null;
+                    nomLance = null;
+                    if (enJeu)
                     {
-                        conseilDonne = true;
-                        Bulle("Pour le son 3D, quitte Mumble une fois (clic droit sur son icône > Quitter) : je le configure et je le relance.");
+                        fermeParJoueur = true;
+                        Bulle("Mumble a été fermé : je ne le relance pas. Clic droit sur mon icône > Reconnecter Mumble pour revenir.");
                     }
                 }
             }
+            if (mumble == null && installe) mumble = MumbleIntegre.Trouver();   // laissé ouvert par une session précédente
 
-            if (auto && enJeu && hoteMumble != null && etatVoix == "absent" && !fermeParJoueur && !attenteFermeture
-                && (nomPerso != dernierNom || (DateTime.Now - dernierLancement).TotalSeconds > 45))
+            double depuis = (DateTime.Now - dernierLancement).TotalSeconds;
+            if (auto && installe && installation == null && enJeu && hoteMumble != null && nomPerso != null && !fermeParJoueur)
             {
-                LancerMumble(false);
+                if (mumble == null)
+                {
+                    if (depuis > 20) LancerMumble();
+                }
+                else if (nomLance != nomPerso && depuis > 10)
+                {
+                    // autre personnage (ou Mumble resté ouvert d'avant) : reconnexion sous le bon nom
+                    FermerMumble();
+                    LancerMumble();
+                }
+                else if (etatVoix != "lie" && !attenteSignalee && MumbleIntegre.Question(mumble))
+                {
+                    attenteSignalee = true;
+                    Bulle("Mumble te pose une question. La première fois, il demande d'accepter le certificat du serveur Morrowveil : réponds Oui.");
+                }
+                else if (etatVoix == "absent" && depuis > 45 && !attenteSignalee)
+                {
+                    attenteSignalee = true;
+                    Bulle("Mumble n'arrive pas à se connecter au serveur vocal. Clic droit sur mon icône > Afficher Mumble pour voir son message.");
+                }
             }
             fenetre.Rafraichir();
             MajIcone();
         }
 
-        public bool ConfigurerMaintenant(bool demandeJoueur)
+        void LancerMumble()
         {
-            if (exe == null)
-            {
-                if (demandeJoueur) Bulle("Mumble n'est pas installé : menu > Télécharger Mumble.");
-                return false;
-            }
-            if (MumbleCfg.EnCours())
-            {
-                if (demandeJoueur)
-                {
-                    attenteFermeture = true;
-                    Bulle("Quitte Mumble (clic droit sur son icône > Quitter) : je le configure et je le relance.");
-                }
-                return false;
-            }
-            string f = MumbleCfg.Reglages(exe);
-            if (f == null)
-            {
-                if (demandeJoueur) Bulle("Lance Mumble une première fois (assistant audio), puis quitte-le : je le configurerai.");
-                return false;
-            }
             try
             {
-                MumbleCfg.Configurer(f, exe);
-                mumbleConfigure = MumbleCfg.EstConfigure(f);
-                if (mumbleConfigure) Bulle("Mumble est configuré pour le son 3D.");
-                return mumbleConfigure;
-            }
-            catch (Exception e)
-            {
-                erreur = "Configuration de Mumble impossible : " + e.Message;
-                return false;
-            }
-        }
-
-        public void LancerMumble(bool demandeJoueur)
-        {
-            if (hoteMumble == null || nomPerso == null)
-            {
-                if (demandeJoueur) Bulle("Connecte d'abord ton personnage en jeu (voix activée).");
-                return;
-            }
-            if (exe == null)
-            {
-                Bulle("Mumble n'est pas installé : menu > Télécharger Mumble, puis relance-moi.");
-                return;
-            }
-            dernierLancement = DateTime.Now;
-            dernierNom = nomPerso;
-            if (demandeJoueur) fermeParJoueur = false;
-            try
-            {
-                MumbleCfg.Lancer(exe, MumbleCfg.Url(hoteMumble, portMumble, nomPerso, mdpMumble, salonAccueil));
+                MumbleIntegre.PreparerReglages(IdentiteMumble());
+                mumble = MumbleIntegre.Lancer(MumbleIntegre.Url(hoteMumble, portMumble, nomPerso, mdpMumble, salonAccueil));
+                nomLance = nomPerso;
+                attenteSignalee = false;
+                erreur = "";
             }
             catch (Exception e)
             {
                 erreur = "Lancement de Mumble impossible : " + e.Message;
             }
+            dernierLancement = DateTime.Now;
         }
+
+        void FermerMumble()
+        {
+            if (mumble == null) return;
+            MumbleIntegre.Fermer(mumble, 5000);
+            mumble.Dispose();
+            mumble = null;
+            nomLance = null;
+        }
+
+        public void AfficherMumble()
+        {
+            if (mumble != null && MumbleIntegre.Montrer(mumble)) return;
+            if (mumble == null) Reconnecter();
+            else Bulle("Fenêtre de Mumble introuvable : clique sur l'icône de Mumble près de l'horloge.");
+        }
+
+        public void Reconnecter()
+        {
+            if (!installe)
+            {
+                if (installation == null) InstallerMumble();
+                else Bulle("Mumble est en cours de préparation, encore un instant.");
+                return;
+            }
+            if (hoteMumble == null || nomPerso == null || !enJeu)
+            {
+                Bulle("Connecte d'abord ton personnage en jeu (voix activée) : Mumble suivra tout seul.");
+                return;
+            }
+            fermeParJoueur = false;
+            FermerMumble();
+            LancerMumble();
+        }
+
+        public bool Installe { get { return installe; } }
+        public bool InstallationEnCours { get { return installation != null; } }
 
         public string Resume()
         {
@@ -1002,12 +1495,11 @@ namespace MorrowveilVoix
                 sb.AppendLine(enJeu && nomPerso != null ? "Personnage en jeu : " + nomPerso : "Aucun personnage en jeu avec la voix active.");
                 if (enJeu) sb.AppendLine("Voix : " + TexteEtat() + (salonVoix != "" ? " (" + salonVoix + ")" : ""));
             }
-            if (exe == null) sb.AppendLine("Mumble : non installé (menu > Télécharger Mumble).");
-            else
-            {
-                sb.AppendLine("Mumble : " + (mumbleEnCours ? "lancé" : "fermé") + ", son 3D " + (mumbleConfigure ? "configuré" :
-                    attenteFermeture ? "à configurer : quitte Mumble une fois" : "pas encore configuré"));
-            }
+            string inst = installation;
+            if (inst != null) sb.AppendLine("Mumble : " + inst);
+            else if (!installe) sb.AppendLine(erreurInstallation ?? "Mumble : pas encore préparé.");
+            else if (mumble != null) sb.AppendLine("Mumble " + MumbleIntegre.VERSION + " : lancé" + (nomLance != null ? " sous le nom " + nomLance : "") + ", son 3D actif.");
+            else sb.AppendLine("Mumble " + MumbleIntegre.VERSION + " : prêt, " + (fermeParJoueur ? "fermé par toi (Reconnecter pour revenir)." : "se lance quand ton personnage est en jeu."));
             sb.AppendLine("Son 3D : " + (lien.Actif ? "position envoyée à Mumble" : "en attente du personnage"));
             if (erreur != "") sb.AppendLine(erreur);
             return sb.ToString();
@@ -1028,16 +1520,17 @@ namespace MorrowveilVoix
 
         void MajIcone()
         {
-            string t = !connecte ? "déconnecté" : !enJeu ? "hors jeu" : TexteEtat();
+            string t = installation != null ? "préparation de Mumble" : !connecte ? "déconnecté" : !enJeu ? "hors jeu" : TexteEtat();
             string texte = "Morrowveil Voix : " + t;
             icone.Text = texte.Length > 63 ? texte.Substring(0, 63) : texte;
             miEtat.Text = texte;
         }
 
-        void Quitter()
+        public void Quitter()
         {
             rapide.Stop();
             lent.Stop();
+            FermerMumble();
             passerelle.Arreter();
             lien.Dispose();
             icone.Visible = false;
@@ -1056,6 +1549,7 @@ namespace MorrowveilVoix
         readonly TextBox champCle;
         readonly Label etat;
         readonly CheckBox caseAuto;
+        readonly Button bMumble, bReessayer;
         bool fermer;
 
         public Fenetre(Appli appli)
@@ -1086,13 +1580,15 @@ namespace MorrowveilVoix
             caseAuto = new CheckBox { Text = "Connecter Mumble automatiquement quand mon personnage est en jeu",
                                       Location = new Point(16, 236), AutoSize = true };
             caseAuto.CheckedChanged += (s, e) => { if (caseAuto.Checked != appli.Auto) appli.DefinirAuto(caseAuto.Checked); };
-            var bMumble = new Button { Text = "Ouvrir Mumble", Location = new Point(16, 262), Width = 130 };
-            bMumble.Click += (s, e) => appli.LancerMumble(true);
-            var bConfig = new Button { Text = "Configurer le son 3D", Location = new Point(154, 262), Width = 150 };
-            bConfig.Click += (s, e) => appli.ConfigurerMaintenant(true);
+            bMumble = new Button { Text = "Afficher Mumble", Location = new Point(16, 262), Width = 130 };
+            bMumble.Click += (s, e) => appli.AfficherMumble();
+            var bReco = new Button { Text = "Reconnecter", Location = new Point(154, 262), Width = 110 };
+            bReco.Click += (s, e) => appli.Reconnecter();
+            bReessayer = new Button { Text = "Réessayer", Location = new Point(272, 262), Width = 100, Visible = false };
+            bReessayer.Click += (s, e) => appli.InstallerMumble();
             var bMasquer = new Button { Text = "Masquer", Location = new Point(414, 262), Width = 90 };
             bMasquer.Click += (s, e) => Hide();
-            Controls.AddRange(new Control[] { titre, aide, champCle, bCle, etat, caseAuto, bMumble, bConfig, bMasquer });
+            Controls.AddRange(new Control[] { titre, aide, champCle, bCle, etat, caseAuto, bMumble, bReco, bReessayer, bMasquer });
         }
 
         public void Rafraichir()
@@ -1100,6 +1596,7 @@ namespace MorrowveilVoix
             if (!IsHandleCreated) return;
             etat.Text = appli.Resume();
             caseAuto.Checked = appli.Auto;
+            bReessayer.Visible = !appli.Installe && !appli.InstallationEnCours;
             if (!champCle.Focused && appli.CleActuelle != null) champCle.Text = appli.CleActuelle.ToString();
         }
 
@@ -1153,6 +1650,10 @@ namespace MorrowveilVoix
 #if TESTS
     // -------------------------------------------------------------------------
     //  Auto-tests : compiler.bat tests
+    //    MorrowveilVoix-tests.exe                          tests rapides
+    //    MorrowveilVoix-tests.exe identite <fichier.p12>   écrit une identité (à vérifier avec openssl)
+    //    MorrowveilVoix-tests.exe installer <racine> [installeur local]
+    //    MorrowveilVoix-tests.exe mumble <racine> [url]    lance le Mumble intégré, liste ses fenêtres, le ferme
     // -------------------------------------------------------------------------
     static class Tests
     {
@@ -1169,6 +1670,15 @@ namespace MorrowveilVoix
             Console.OutputEncoding = Encoding.UTF8;
             if (args.Length >= 2 && args[0] == "passerelle") return TestPasserelle(args[1], args.Length > 2 ? int.Parse(args[2]) : 4);
             if (args.Length >= 1 && args[0] == "lien-continu") return LienContinu();
+            if (args.Length >= 2 && args[0] == "identite")
+            {
+                File.WriteAllBytes(args[1], Convert.FromBase64String(Identite.Nouvelle("Morrowveil")));
+                return 0;
+            }
+            if (args.Length >= 2 && args[0] == "installer") return TestInstaller(args[1], args.Length > 2 ? args[2] : null);
+            if (args.Length >= 2 && args[0] == "mumble") return TestMumble(args[1], args.Length > 2 ? args[2] : null);
+            if (args.Length >= 3 && args[0] == "fermer-cache") return TestFermerCache(args[1], args[2]);
+            if (args.Length >= 4 && args[0] == "appli") return TestAppli(args[1], int.Parse(args[2]), args[3]);
 
             Console.WriteLine("Clé :");
             var c = Cle.Lire("blabla mvvoix://51.68.10.2:64740/abcd-ef23 fin");
@@ -1215,43 +1725,161 @@ namespace MorrowveilVoix
                 }
             }
 
-            Console.WriteLine("Réglages Mumble :");
+            Console.WriteLine("DER et identité :");
+            Verifier(BitConverter.ToString(Der.Oid("1.2.840.113549.1.1.11")) == "06-09-2A-86-48-86-F7-0D-01-01-0B", "OID sha256WithRSAEncryption");
+            Verifier(BitConverter.ToString(Der.Entier(new byte[] { 0, 0, 0x80 })) == "02-02-00-80", "entier positif (zéro de tête)");
+            Verifier(BitConverter.ToString(Der.Entier(3)) == "02-01-03", "petit entier");
+            Verifier(Der.Tlv(0x04, new byte[300]).Take(4).SequenceEqual(new byte[] { 0x04, 0x82, 0x01, 0x2C }), "longueur longue");
+            // vecteur de test publié pour la dérivation PKCS#12 (mot de passe « smeg », sel 0A58CF64530D823F)
+            var kdf = Identite.Kdf(1, Encoding.BigEndianUnicode.GetBytes("smeg\0"), new byte[] { 0x0A, 0x58, 0xCF, 0x64, 0x53, 0x0D, 0x82, 0x3F }, 1, 24);
+            Verifier(BitConverter.ToString(kdf).Replace("-", "") == "8AAAE6297B6CB04642AB5B077851284EB7128F1A2A7FBCA3", "dérivation PKCS#12 (vecteur connu)");
+            var identite = Convert.FromBase64String(Identite.Nouvelle("Morrowveil"));
+            Verifier(identite.Length > 1500 && identite[0] == 0x30, "identité PKCS#12 générée (" + identite.Length + " octets)");
+
+            Console.WriteLine("Profil du Mumble intégré :");
             string dossier = Path.Combine(Path.GetTempPath(), "mv-tests-" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(Path.Combine(dossier, "client", "plugins"));
-            string exe = Path.Combine(dossier, "client", "mumble.exe");
-            File.WriteAllText(exe, "");
-            File.WriteAllText(Path.Combine(dossier, "client", "plugins", "link.dll"), "");
-            string fichier = Path.Combine(dossier, "mumble_settings.json");
-            string linkQt = Path.Combine(dossier, "client", "plugins", "link.dll").Replace('\\', '/');
-            File.WriteAllText(fichier, "{\n    \"audio\": {\n        \"input_device\": \"Micro (Realtek)\",\n        \"volume\": 1.25\n    },\n"
-                + "    \"certificate\": \"MIIKSQIBAzCCCg8GCSqGSIb3DQEHAaCCCgAEggn8\",\n"
-                + "    \"plugins\": {\n        \"" + MumbleCfg.Sha1("C:/autre/plugins/gtav.dll") + "\": {\n            \"path\": \"C:/autre/plugins/gtav.dll\",\n"
-                + "            \"enabled\": true,\n            \"positional_data_enabled\": false,\n            \"keyboard_monitoring_allowed\": false\n        }\n    }\n}\n",
-                new UTF8Encoding(false));
-            Verifier(!MumbleCfg.EstConfigure(fichier), "fichier d'origine : son 3D non configuré");
-            MumbleCfg.Configurer(fichier, exe);
-            Verifier(MumbleCfg.EstConfigure(fichier), "après Configurer : son 3D configuré");
-            var racine = new JavaScriptSerializer().DeserializeObject(File.ReadAllText(fichier)) as Dictionary<string, object>;
+            MumbleIntegre.Racine = dossier;
+            Directory.CreateDirectory(Path.Combine(MumbleIntegre.Dossier, "plugins"));
+            File.WriteAllText(MumbleIntegre.FichierReglages, "{\"settings_version\":1,\"audio\":{\"input_device\":\"Micro (Realtek)\",\"volume\":1.25},"
+                + "\"ui\":{\"hide_in_tray\":false,\"language\":\"fr\"},\"plugins\":{\"x\":{\"path\":\"C:/autre/wow.dll\",\"enabled\":true}}}", new UTF8Encoding(false));
+            MumbleIntegre.PreparerReglages("QUJD");
+            var racine = new JavaScriptSerializer().DeserializeObject(File.ReadAllText(MumbleIntegre.FichierReglages)) as Dictionary<string, object>;
             var audio = racine["audio"] as Dictionary<string, object>;
-            Verifier(audio != null && (string)audio["input_device"] == "Micro (Realtek)" && Convert.ToDouble(audio["volume"]) == 1.25,
-                "autres réglages conservés");
-            Verifier((string)racine["certificate"] == "MIIKSQIBAzCCCg8GCSqGSIb3DQEHAaCCCgAEggn8", "certificat conservé");
+            Verifier(audio != null && (string)audio["input_device"] == "Micro (Realtek)", "réglages du joueur conservés (micro)");
+            var ui = racine["ui"] as Dictionary<string, object>;
+            Verifier((bool)ui["hide_in_tray"] && (string)ui["quit_behavior"] == "AlwaysQuit" && (string)ui["language"] == "fr", "rangé près de l'horloge, quitte sans question");
+            Verifier((string)racine["certificate"] == "QUJD" && Convert.ToInt32(racine["settings_version"]) == 1, "identité et version du fichier");
+            Verifier((bool)((Dictionary<string, object>)racine["misc"])["audio_wizard_has_been_shown"], "pas d'assistant au premier lancement");
             var pa = racine["positional_audio"] as Dictionary<string, object>;
-            Verifier(Convert.ToDouble(pa["maximum_distance"]) == MumbleCfg.DIST_MAX && (bool)pa["transmit_position"], "distances et transmission");
+            Verifier(Convert.ToDouble(pa["maximum_distance"]) == MumbleIntegre.DIST_MAX && (bool)pa["transmit_position"], "son 3D : distances et transmission");
             var plugins = racine["plugins"] as Dictionary<string, object>;
-            Verifier(plugins.ContainsKey(MumbleCfg.Sha1(linkQt)), "entrée Link indexée par SHA-1 du chemin Qt (" + MumbleCfg.Sha1(linkQt).Substring(0, 8) + "...)");
-            var gta = plugins[MumbleCfg.Sha1("C:/autre/plugins/gtav.dll")] as Dictionary<string, object>;
-            Verifier(gta != null && !(bool)gta["positional_data_enabled"], "les autres plugins ne sont pas touchés");
-            Verifier(File.Exists(fichier + ".avant-morrowveil"), "sauvegarde du fichier d'origine");
-            Verifier(MumbleCfg.Sha1("abc") == "a9993e364706816aba3e25717850c26c9cd0d89d", "SHA-1 hexadécimal minuscule");
-            Verifier(MumbleCfg.Url("1.2.3.4", "64738", "Élise", "a b", "Accueil")
-                == "mumble://%C3%89lise:a%20b@1.2.3.4:64738/Accueil?version=1.2.0&title=Morrowveil", "URL mumble:// encodée");
-            Verifier(MumbleCfg.CheminDeCommande("\"C:\\Program Files\\Mumble\\client\\mumble.exe\" \"%1\"")
-                == "C:\\Program Files\\Mumble\\client\\mumble.exe", "chemin de mumble.exe depuis le registre");
+            string linkQt = Path.GetFullPath(MumbleIntegre.LinkDll).Replace('\\', '/');
+            Verifier(plugins.Count == 2 && plugins.ContainsKey(MumbleIntegre.Sha1(linkQt)), "seul le plugin Link, indexé par SHA-1 du chemin Qt");
+            var traits = (Dictionary<string, object>)((Dictionary<string, object>)racine["messages"])["traits"];
+            Verifier(traits.Count == 32 && Convert.ToInt32(traits["25"]) == 1 && Convert.ToInt32(traits["19"]) == 0x27, "pas de bulle quand le serveur te déplace");
             Directory.Delete(dossier, true);
+            MumbleIntegre.Racine = null;
+
+            Console.WriteLine("Divers :");
+            Verifier(MumbleIntegre.Sha1("abc") == "a9993e364706816aba3e25717850c26c9cd0d89d", "SHA-1 hexadécimal minuscule");
+            Verifier(MumbleIntegre.Url("1.2.3.4", "64738", "Élise", "a b", "Accueil")
+                == "mumble://%C3%89lise:a%20b@1.2.3.4:64738/Accueil?version=1.2.0&title=Morrowveil", "URL mumble:// encodée");
+            var faux = new byte[200];
+            Encoding.ASCII.GetBytes("MSCF").CopyTo(faux, 50);
+            BitConverter.GetBytes(60u).CopyTo(faux, 58);
+            faux[74] = 3; faux[75] = 1;
+            var cabs = MumbleIntegre.Cabinets(faux);
+            Verifier(cabs.Count == 1 && cabs[0][0] == 50 && cabs[0][1] == 60, "repérage d'un cabinet dans un fichier");
 
             Console.WriteLine(echecs == 0 ? "TOUS LES TESTS PASSENT" : echecs + " ÉCHEC(S)");
             return echecs == 0 ? 0 : 1;
+        }
+
+        static int TestInstaller(string racine, string local)
+        {
+            MumbleIntegre.Racine = racine;
+            var t = Stopwatch.StartNew();
+            string dernier = null;
+            MumbleIntegre.Installer(s =>
+            {
+                if (s != dernier && (!s.StartsWith("Téléchargement") || s.Contains(" 0 %") || s.Contains("50 %") || s.Contains("100 %")))
+                    Console.WriteLine("  " + s);
+                dernier = s;
+            }, local);
+            Console.WriteLine("installé : " + MumbleIntegre.Installe() + " en " + t.Elapsed.TotalSeconds.ToString("0.0") + " s");
+            foreach (var f in Directory.GetFiles(MumbleIntegre.Dossier, "*", SearchOption.AllDirectories))
+                Console.WriteLine("  " + f.Substring(MumbleIntegre.Dossier.Length + 1) + "  " + new FileInfo(f).Length);
+            return MumbleIntegre.Installe() ? 0 : 1;
+        }
+
+        static int TestMumble(string racine, string url)
+        {
+            MumbleIntegre.Racine = racine;
+            MumbleIntegre.PreparerReglages(Identite.Nouvelle("Morrowveil"));
+            string avant = File.ReadAllText(MumbleIntegre.FichierReglages);
+            var p = MumbleIntegre.Lancer(url);
+            Console.WriteLine("lancé, pid " + p.Id);
+            for (int i = 1; i <= 4; i++)
+            {
+                Thread.Sleep(2500);
+                if (p.HasExited) { Console.WriteLine("Mumble s'est arrêté (code " + p.ExitCode + ")"); return 1; }
+                Console.WriteLine("après " + (i * 2.5) + " s :");
+                foreach (var f in MumbleIntegre.Fenetres(p.Id).Where(f => f.Visible || f.Titre != ""))
+                    Console.WriteLine("    " + f);
+            }
+            var princ = MumbleIntegre.Principale(p);
+            Console.WriteLine("fenêtre principale : " + (princ == null ? "introuvable" : princ.ToString()));
+            Console.WriteLine("Montrer (requête focus) : " + MumbleIntegre.Montrer(p));
+            Thread.Sleep(1500);
+            princ = MumbleIntegre.Principale(p);
+            Console.WriteLine("après Montrer : " + (princ == null ? "introuvable" : princ.ToString()));
+            Console.WriteLine("processus mumble en cours : " + Process.GetProcessesByName("mumble").Length);
+            var t = Stopwatch.StartNew();
+            MumbleIntegre.Fermer(p, 8000);
+            bool proprement = t.Elapsed.TotalSeconds < 7.5;
+            Console.WriteLine("fermé en " + t.Elapsed.TotalSeconds.ToString("0.0") + " s (" + (proprement ? "WM_CLOSE accepté" : "arrêt forcé") + ")");
+            string apres = File.ReadAllText(MumbleIntegre.FichierReglages);
+            var r = new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.DeserializeObject(apres) as Dictionary<string, object>;
+            Console.WriteLine("réglages réécrits par Mumble : " + (apres != avant));
+            Console.WriteLine("clés après fermeture : " + string.Join(", ", r.Keys.ToArray()));
+            object cert;
+            var certAvant = (string)(new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.DeserializeObject(avant) as Dictionary<string, object>)["certificate"];
+            if (r.TryGetValue("certificate", out cert))
+            {
+                File.WriteAllBytes(Path.Combine(racine, "apres.p12"), Convert.FromBase64String((string)cert));
+                File.WriteAllBytes(Path.Combine(racine, "avant.p12"), Convert.FromBase64String(certAvant));
+                Console.WriteLine("certificat après fermeture : " + ((string)cert == certAvant ? "identique" : "réexporté par Mumble (avant.p12 / apres.p12)"));
+            }
+            else Console.WriteLine("certificat après fermeture : aucun");
+            return 0;
+        }
+
+        // L'appli complète, isolée dans <racine> (Mumble déjà préparé là, réglages dans <racine>\appdata)
+        static int TestAppli(string racine, int secondes, string cle)
+        {
+            MumbleIntegre.Racine = racine;
+            Application.EnableVisualStyles();
+            var appli = new Appli(new[] { cle });
+            int n = 0;
+            string dernier = null;
+            var t = new System.Windows.Forms.Timer { Interval = 1000 };
+            t.Tick += (s, e) =>
+            {
+                string r = appli.Resume().Replace("\r\n", " | ").Trim();
+                if (r != dernier) Console.WriteLine("[" + n + " s] " + r);
+                dernier = r;
+                var m = MumbleIntegre.Trouver();
+                if (m != null && n % 5 == 0)
+                {
+                    foreach (var f in MumbleIntegre.Fenetres(m.Id).Where(f => f.Qt)) Console.WriteLine("      " + f);
+                }
+                if (m != null) m.Dispose();
+                if (++n >= secondes)
+                {
+                    t.Stop();
+                    appli.Quitter();
+                    Console.WriteLine("Quitter : processus mumble restants = " + Process.GetProcessesByName("mumble").Length);
+                }
+            };
+            t.Start();
+            Application.Run(appli);
+            return 0;
+        }
+
+        // Fermeture pendant que Mumble est rangé près de l'horloge (cas de « Quitter » dans l'appli)
+        static int TestFermerCache(string racine, string url)
+        {
+            MumbleIntegre.Racine = racine;
+            MumbleIntegre.PreparerReglages(Identite.Nouvelle("Morrowveil"));
+            var p = MumbleIntegre.Lancer(url);
+            Thread.Sleep(6000);
+            var princ = MumbleIntegre.Principale(p);
+            Console.WriteLine("avant fermeture : " + (princ == null ? "introuvable" : princ.ToString()) + ", question à l'écran : " + MumbleIntegre.Question(p));
+            var t = Stopwatch.StartNew();
+            MumbleIntegre.Fermer(p, 8000);
+            Console.WriteLine("fermé en " + t.Elapsed.TotalSeconds.ToString("0.0") + " s (" + (t.Elapsed.TotalSeconds < 7.5 ? "WM_CLOSE accepté" : "arrêt forcé") + ")");
+            Console.WriteLine("processus mumble restants : " + Process.GetProcessesByName("mumble").Length);
+            return 0;
         }
 
         static int TestPasserelle(string texteCle, int secondes)

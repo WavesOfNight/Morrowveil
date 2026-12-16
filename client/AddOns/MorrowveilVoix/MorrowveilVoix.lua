@@ -169,9 +169,9 @@ local etatTxt = texteP(panneau, "GameFontHighlight", 26, -50)
 local procheTxt = texteP(panneau, "GameFontHighlightSmall", 26, -68)
 
 local t1 = texteP(panneau, "GameFontNormal", 26, -96)
-t1:SetText("1. Son 3D (recommandé) : appli Morrowveil Voix pour Windows")
+t1:SetText("1. Recommandé : appli Morrowveil Voix pour Windows (Mumble inclus, son 3D)")
 local t1b = texteP(panneau, "GameFontHighlightSmall", 26, -112)
-t1b:SetText("Copie cette clé (clic dedans, Ctrl+C) puis lance l'appli : elle la lit toute seule, configure Mumble et le connecte.")
+t1b:SetText("Copie cette clé (clic dedans, Ctrl+C) puis lance l'appli : elle installe Mumble et le connecte toute seule.")
 
 local function champCopie(nom, y)
     local e = CreateFrame("EditBox", nom, panneau, "InputBoxTemplate")
@@ -202,13 +202,13 @@ end
 local champCle = champCopie("MorrowveilVoixCle", -140)
 
 local t2 = texteP(panneau, "GameFontNormal", 26, -176)
-t2:SetText("2. Sans l'appli : Mumble seul (proximité sans son 3D)")
+t2:SetText("2. Sans l'appli : ton propre Mumble (proximité, sans son 3D)")
 local t2b = texteP(panneau, "GameFontHighlightSmall", 26, -192)
 t2b:SetText("Copie ce lien (Ctrl+C), puis Windows+R, Ctrl+V et Entrée : Mumble se connecte avec ton nom.")
 local champLien = champCopie("MorrowveilVoixLien", -220)
 
 local t3 = texteP(panneau, "GameFontHighlightSmall", 26, -252)
-t3:SetText("Mumble se télécharge sur mumble.info. Le serveur te place tout seul avec les joueurs proches de ton "
+t3:SetText("Pour le 2, Mumble se télécharge sur mumble.info. Le serveur te place tout seul avec les joueurs proches de ton "
     .. "personnage ; hors jeu, tu restes dans le salon Accueil.")
 
 local bActiver = CreateFrame("Button", nil, panneau, "UIPanelButtonTemplate")

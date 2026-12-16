@@ -1,8 +1,8 @@
 # 06. Voix de proximité (Mumble)
 
 Les joueurs entendent seulement ceux dont le personnage est proche du leur. Avec l'appli
-Morrowveil Voix, le son est aussi en 3D : la voix baisse avec la distance et vient de la bonne
-direction.
+Morrowveil Voix, qui contient son propre Mumble, le son est aussi en 3D : la voix baisse avec la
+distance et vient de la bonne direction.
 
 ## Comment ça marche
 
@@ -11,8 +11,8 @@ direction.
  ┌──────────────────────────┐   ┌──────────────────────────────┐   ┌───────────────────────────┐
  │ morrowveil.lua (mod-ale)  │   │ morrowveil-voix-pont         │   │ WoW + addon MorrowveilVoix │
  │  positions.tsv  ────────────▶ │  regroupe les joueurs proches │   │  (état, clé, lien Mumble)  │
- │  codes.tsv      ────────────▶ │  et les place dans Mumble ────┼──▶│ Mumble (client officiel)   │
- │  statut.tsv  ◀────────────────│  passerelle TCP 64740 ◀───────┼──▶│ MorrowveilVoix.exe         │
+ │  codes.tsv      ────────────▶ │  et les place dans Mumble ────┼──▶│ MorrowveilVoix.exe         │
+ │  statut.tsv  ◀────────────────│  passerelle TCP 64740 ◀───────┼──▶│  + son Mumble intégré      │
  │  .voix, messages d'addon  │   │ morrowveil-mumble (64738)    │   │  (MumbleLink : son 3D)     │
  └──────────────────────────┘   └──────────────────────────────┘   └───────────────────────────┘
         dossier partagé : /home/container/morrowveil_voix (= volume du serveur sur le VPS)
@@ -28,6 +28,8 @@ direction.
 4. L'appli **Morrowveil Voix** reçoit la position de son personnage par la passerelle. Elle l'écrit
    dans la mémoire partagée MumbleLink : le client Mumble en fait du son 3D. Elle ne lit pas la
    mémoire de WoW et ne touche pas au jeu.
+5. L'appli pilote **sa propre copie de Mumble** (voir « Le Mumble intégré » plus bas) : le joueur
+   n'installe et ne règle rien.
 
 **Sécurité**
 - Le serveur Mumble a un mot de passe, donné seulement en jeu.
@@ -73,21 +75,48 @@ Côté appli, Mumble est réglé ainsi : son 3D de 2 m à 35 m, volume nul au-de
 ## Joueurs
 
 À fournir, depuis le dossier `client/` du dépôt : **`MorrowveilVoix-joueur.zip`**, qui contient
-l'addon, l'appli et le mode d'emploi.
+l'addon, l'appli et le mode d'emploi. Il n'y a pas d'autre logiciel à installer.
 
-1. Installer **Mumble** (mumble.info).
-2. Copier `AddOns/MorrowveilVoix` dans `World of Warcraft/Interface/AddOns`.
-3. En jeu, ouvrir le panneau avec le bouton Voix près de la minicarte, ou `/voix`. L'addon active la
+1. Copier `AddOns/MorrowveilVoix` dans `World of Warcraft/Interface/AddOns`.
+2. En jeu, ouvrir le panneau avec le bouton Voix près de la minicarte, ou `/voix`. L'addon active la
    voix du compte tout seul.
-4. Son 3D : dans le panneau, copier la clé (Ctrl+C), puis lancer `MorrowveilVoix.exe`.
-   L'appli lit la clé dans le presse-papiers. Elle la retrouve aussi seule dans les réglages de
-   l'addon après un `/reload`. Ensuite elle configure Mumble et le connecte sous le nom du personnage.
-5. Sans l'appli : copier le lien Mumble du panneau, puis Windows+R, Ctrl+V et Entrée. On a la
-   proximité, sans le son 3D.
+3. Dans le panneau, copier la clé (Ctrl+C), puis lancer `MorrowveilVoix.exe`. L'appli lit la clé dans
+   le presse-papiers ; elle la retrouve aussi seule dans les réglages de l'addon après un `/reload`.
+4. **La première fois** : l'appli prépare Mumble (une minute environ), puis le connecte. Mumble
+   demande alors d'accepter le certificat du serveur (il est auto-signé) : répondre **Oui**.
+   L'appli affiche une bulle à ce moment-là.
+5. Sans l'appli : installer Mumble soi-même (mumble.info), copier le lien Mumble du panneau, puis
+   Windows+R, Ctrl+V et Entrée. On a la proximité, sans le son 3D.
 
-Si Mumble est ouvert quand l'appli démarre, elle demande de le quitter une fois. Mumble réécrit
-ses réglages en quittant : il doit donc être fermé pendant qu'elle les modifie. Elle le relance
-ensuite toute seule. Une copie des réglages d'origine est gardée (`mumble_settings.json.avant-morrowveil`).
+### Le Mumble intégré
+
+- **Installation** : l'appli télécharge l'installateur officiel du client Mumble 1.5.939 depuis le
+  GitHub de Mumble et vérifie son empreinte SHA-256 (fixée dans l'appli). Elle en extrait les
+  fichiers sans rien installer dans Windows, avec `msiexec /a` (installation « administrative »),
+  donc sans droits administrateur. Elle pose à côté le runtime Visual C++ (4 DLL tirées du même
+  installateur), comme le prévoit Microsoft pour un déploiement « app-local ». Seul le plugin
+  `link.dll` est gardé : les autres plugins, dont celui de WoW, lisent la mémoire des jeux.
+  Résultat dans `%LOCALAPPDATA%\MorrowveilVoix\Mumble-1.5.939` (environ 49 Mo).
+- **Profil séparé** : ce Mumble lit son `mumble_settings.json` et sa base `mumble.sqlite` dans son
+  propre dossier. Un Mumble déjà installé par le joueur n'est pas touché, et les deux peuvent tourner
+  en même temps (option `-m`).
+- **Réglages imposés à chaque lancement** :
+  - son 3D (2 à 35 m, volume nul au-delà) et plugin Link ;
+  - pas d'assistant audio au premier lancement ;
+  - rangement près de l'horloge, et fermeture sans question ;
+  - pas de vérification de mises à jour, pas de statistiques d'usage, pas de liste publique de serveurs ;
+  - pas de bulle quand le serveur déplace le joueur d'un salon à l'autre.
+
+  Les autres réglages (micro, volume, raccourcis) restent ceux que le joueur choisit dans Mumble.
+- **Identité** : l'appli crée elle-même le certificat client (RSA 2048, auto-signé, 20 ans) au
+  format de Mumble, ce qui évite l'assistant de certificat. Elle le garde dans
+  `%APPDATA%\MorrowveilVoix\config.txt` : c'est lui qui lie l'ordinateur au compte (`.voix reset`
+  sur un nouveau PC).
+- **Pilotage** :
+  - Mumble est lancé réduit sans prendre le focus, donc le jeu reste au premier plan.
+  - Il est relancé sous le bon nom quand on change de personnage, et fermé avec l'appli.
+  - S'il est fermé à la main, l'appli ne le relance pas avant « Reconnecter ».
+  - « Afficher Mumble » ouvre sa fenêtre pour régler le micro.
 
 Commandes en jeu, même sans addon :
 
@@ -105,8 +134,8 @@ Commandes en jeu, même sans addon :
   salon « Proximité NN ».
   - S'ils s'éloignent à plus de 55 yards, ils passent dans deux salons différents.
   - Le bouton de l'addon passe au vert, et son infobulle liste qui tu entends.
-- Avec l'appli, la fenêtre de Mumble affiche le message du plugin Link (« Morrowveil linked »).
-  Les voix baissent quand on s'éloigne.
+- Avec l'appli, la fenêtre de Mumble (clic droit sur l'icône > Afficher Mumble) affiche le message
+  du plugin Link (« Morrowveil linked »). Les voix baissent quand on s'éloigne.
 
 ## Désinstaller
 
@@ -126,4 +155,4 @@ La table `mv_voix` (codes) est supprimée avec la désinstallation complète du 
 | `voix/pont/test_pont.py` | tests : `python -m unittest test_pont` (faux serveur Mumble) |
 | `client/AddOns/MorrowveilVoix/` | addon WoW 3.3.5a |
 | `client/compagnon/MorrowveilVoix.cs` | source de l'appli ; `compiler.bat` la recompile, `compiler.bat tests` lance ses tests |
-| `client/MorrowveilVoix.exe` | l'appli compilée (.NET Framework 4, présent dans Windows 10/11) |
+| `client/MorrowveilVoix.exe` | l'appli compilée (.NET Framework 4, présent dans Windows 10/11 ; Windows 64 bits pour Mumble) |
