@@ -102,12 +102,16 @@ l'addon, l'appli et le mode d'emploi. Il n'y a pas d'autre logiciel à installer
   en même temps (option `-m`).
 - **Réglages imposés à chaque lancement** :
   - son 3D (2 à 35 m, volume nul au-delà) et plugin Link ;
-  - pas d'assistant audio au premier lancement ;
+  - pas d'assistant audio au premier lancement : micro par défaut de Windows ;
+  - transmission **continue**, posée une seule fois. Le mode par défaut de Mumble, « détection de
+    la voix », garde un seuil que seul son assistant règle (pic à −2 dB) : sans lui, rien ne passe.
+    Des seuils raisonnables sont aussi posés pour qui repasse en détection de la voix ;
   - rangement près de l'horloge, et fermeture sans question ;
   - pas de vérification de mises à jour, pas de statistiques d'usage, pas de liste publique de serveurs ;
   - pas de bulle quand le serveur déplace le joueur d'un salon à l'autre.
 
-  Les autres réglages (micro, volume, raccourcis) restent ceux que le joueur choisit dans Mumble.
+  Les autres réglages (micro, volume, raccourcis, mode de transmission une fois changé) restent ceux
+  que le joueur choisit dans Mumble.
 - **Identité** : l'appli crée elle-même le certificat client (RSA 2048, auto-signé, 20 ans) au
   format de Mumble, ce qui évite l'assistant de certificat. Elle le garde dans
   `%APPDATA%\MorrowveilVoix\config.txt` : c'est lui qui lie l'ordinateur au compte (`.voix reset`
@@ -136,6 +140,10 @@ Commandes en jeu, même sans addon :
   - Le bouton de l'addon passe au vert, et son infobulle liste qui tu entends.
 - Avec l'appli, la fenêtre de Mumble (clic droit sur l'icône > Afficher Mumble) affiche le message
   du plugin Link (« Morrowveil linked »). Les voix baissent quand on s'éloigne.
+
+**Même salon mais on ne s'entend pas :** quand un joueur parle, l'icône à côté de son nom doit
+s'allumer dans Mumble. Si elle reste éteinte, sa transmission ne part pas : dans Mumble, Configurer >
+Réglages > Entrée audio > Transmission « Continu », et vérifier le micro choisi.
 
 ## Désinstaller
 

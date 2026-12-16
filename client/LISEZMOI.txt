@@ -22,9 +22,10 @@ avec la distance et vient de la bonne direction.
        - elle gère le son 3D, et ferme Mumble quand tu la quittes.
    - Son icône (un V violet) et celle de Mumble restent près de l'horloge.
    - LA PREMIÈRE FOIS, Mumble demande d'accepter le certificat du serveur Morrowveil : réponds Oui.
-   - Micro et volume : clic droit sur l'icône Morrowveil > Afficher Mumble > Configurer > Réglages
-     (ou l'assistant audio). Par défaut, Mumble transmet quand tu parles, avec le micro par défaut
-     de Windows.
+   - Micro : Mumble utilise le micro par défaut de Windows et transmet en continu (seuls les joueurs
+     proches de ton personnage t'entendent). Pour ne transmettre que quand tu parles : clic droit sur
+     l'icône Morrowveil > Afficher Mumble > Configurer > Réglages > Entrée audio > Transmission :
+     « Détection d'activité vocale » (ou « Appuyer pour parler » avec une touche).
    - Windows peut afficher « Windows a protégé votre ordinateur » : c'est une appli non signée.
      Clique sur « Informations complémentaires » puis « Exécuter quand même ». La source est
      dans le dossier compagnon (compiler.bat la recompile).
@@ -36,6 +37,9 @@ avec la distance et vient de la bonne direction.
    - Ou tape .voix en jeu : adresse, port, nom et mot de passe s'affichent dans la discussion.
 
 EN CAS DE SOUCI
+   - Même salon mais on ne s'entend pas : quand tu parles, l'icône à côté de ton nom doit
+     s'allumer dans Mumble. Sinon, mets la transmission sur « Continu » (voir le point 3) et
+     vérifie le micro choisi (Configurer > Réglages > Entrée audio).
    - « Nom lié à un autre ordinateur » : tape .voix reset en jeu, puis Reconnecter dans l'appli.
    - Nouveau PC : pareil, .voix reset.
    - Hors jeu, tu es dans le salon Accueil, où tu peux parler librement.

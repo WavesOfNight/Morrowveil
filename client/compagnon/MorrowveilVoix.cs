@@ -39,14 +39,14 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("Morrowveil Voix")]
 [assembly: AssemblyDescription("Voix de proximité du serveur Morrowveil : Mumble intégré et son 3D")]
 [assembly: AssemblyProduct("Morrowveil")]
-[assembly: AssemblyVersion("2.0.0.0")]
-[assembly: AssemblyFileVersion("2.0.0.0")]
+[assembly: AssemblyVersion("2.0.1.0")]
+[assembly: AssemblyFileVersion("2.0.1.0")]
 
 namespace MorrowveilVoix
 {
     static class Program
     {
-        public const string VERSION = "2.0.0";
+        public const string VERSION = "2.0.1";
 
         [STAThread]
         static int Main(string[] args)
@@ -773,8 +773,22 @@ namespace MorrowveilVoix
             r["certificate"] = identite;
             r["mumble_has_quit_normally"] = true;
             var divers = Sous(r, "misc");
-            divers["audio_wizard_has_been_shown"] = true;
+            divers["audio_wizard_has_been_shown"] = true;   // pas d'assistant : micro par défaut de Windows
             divers["viewed_server_ping_consent_message"] = true;
+            string repere = Path.Combine(Dossier, "morrowveil-micro.ok");
+            if (!File.Exists(repere))
+            {
+                // Une seule fois (le joueur peut ensuite changer dans Mumble) : transmission continue. Le mode par
+                // défaut de Mumble, « détection de la voix », garde un seuil (pic à -2 dB) que son assistant règle
+                // normalement : sans lui, seul un cri passe. Seuils raisonnables aussi pour qui repasse en détection
+                // de la voix : niveau = 1 + dB/96, parole au-dessus de -34 dB, silence sous -43 dB.
+                var audio = Sous(r, "audio");
+                audio["transmit_mode"] = "Continuous";
+                audio["vad_mode"] = "Amplitude";
+                audio["vad_min"] = 0.55;
+                audio["vad_max"] = 0.65;
+                File.WriteAllText(repere, "transmission continue et seuils de détection de la voix proposés une fois\n");
+            }
             var ui = Sous(r, "ui");
             ui["hide_in_tray"] = true;
             ui["quit_behavior"] = "AlwaysQuit";
@@ -1109,7 +1123,7 @@ namespace MorrowveilVoix
         Process mumble;
         string nomLance;
         DateTime dernierLancement = DateTime.MinValue;
-        bool fermeParJoueur, attenteSignalee;
+        bool fermeParJoueur, attenteSignalee, questionSignalee;
 
         public Appli(string[] args)
         {
@@ -1416,15 +1430,21 @@ namespace MorrowveilVoix
                     FermerMumble();
                     LancerMumble();
                 }
-                else if (etatVoix != "lie" && !attenteSignalee && MumbleIntegre.Question(mumble))
+                else if (MumbleIntegre.Question(mumble))
                 {
-                    attenteSignalee = true;
-                    Bulle("Mumble te pose une question. La première fois, il demande d'accepter le certificat du serveur Morrowveil : réponds Oui.");
+                    // une boîte de Mumble attend le joueur : la première fois, c'est le certificat du serveur
+                    if (!questionSignalee && etatVoix != "lie")
+                        Bulle("Mumble te pose une question (Alt+Tab si tu ne la vois pas). La première fois, il demande d'accepter le certificat du serveur Morrowveil : réponds Oui.");
+                    questionSignalee = true;
                 }
-                else if (etatVoix == "absent" && depuis > 45 && !attenteSignalee)
+                else
                 {
-                    attenteSignalee = true;
-                    Bulle("Mumble n'arrive pas à se connecter au serveur vocal. Clic droit sur mon icône > Afficher Mumble pour voir son message.");
+                    questionSignalee = false;
+                    if (etatVoix == "absent" && depuis > 45 && !attenteSignalee)
+                    {
+                        attenteSignalee = true;
+                        Bulle("Mumble n'arrive pas à se connecter au serveur vocal. Clic droit sur mon icône > Afficher Mumble pour voir son message.");
+                    }
                 }
             }
             fenetre.Rafraichir();
@@ -1438,7 +1458,7 @@ namespace MorrowveilVoix
                 MumbleIntegre.PreparerReglages(IdentiteMumble());
                 mumble = MumbleIntegre.Lancer(MumbleIntegre.Url(hoteMumble, portMumble, nomPerso, mdpMumble, salonAccueil));
                 nomLance = nomPerso;
-                attenteSignalee = false;
+                attenteSignalee = questionSignalee = false;
                 erreur = "";
             }
             catch (Exception e)
@@ -1749,7 +1769,9 @@ namespace MorrowveilVoix
             var ui = racine["ui"] as Dictionary<string, object>;
             Verifier((bool)ui["hide_in_tray"] && (string)ui["quit_behavior"] == "AlwaysQuit" && (string)ui["language"] == "fr", "rangé près de l'horloge, quitte sans question");
             Verifier((string)racine["certificate"] == "QUJD" && Convert.ToInt32(racine["settings_version"]) == 1, "identité et version du fichier");
-            Verifier((bool)((Dictionary<string, object>)racine["misc"])["audio_wizard_has_been_shown"], "pas d'assistant au premier lancement");
+            var misc = (Dictionary<string, object>)racine["misc"];
+            Verifier((bool)misc["audio_wizard_has_been_shown"] && (string)audio["transmit_mode"] == "Continuous"
+                && Convert.ToDouble(audio["vad_max"]) == 0.65, "1er lancement : pas d'assistant, transmission continue, seuils de voix raisonnables");
             var pa = racine["positional_audio"] as Dictionary<string, object>;
             Verifier(Convert.ToDouble(pa["maximum_distance"]) == MumbleIntegre.DIST_MAX && (bool)pa["transmit_position"], "son 3D : distances et transmission");
             var plugins = racine["plugins"] as Dictionary<string, object>;
@@ -1757,6 +1779,13 @@ namespace MorrowveilVoix
             Verifier(plugins.Count == 2 && plugins.ContainsKey(MumbleIntegre.Sha1(linkQt)), "seul le plugin Link, indexé par SHA-1 du chemin Qt");
             var traits = (Dictionary<string, object>)((Dictionary<string, object>)racine["messages"])["traits"];
             Verifier(traits.Count == 32 && Convert.ToInt32(traits["25"]) == 1 && Convert.ToInt32(traits["19"]) == 0x27, "pas de bulle quand le serveur te déplace");
+            // le joueur repasse en détection de la voix avec ses seuils : Mumble l'enregistre en quittant
+            File.WriteAllText(MumbleIntegre.FichierReglages, "{\"settings_version\":1,\"audio\":{\"transmit_mode\":\"VAD\",\"vad_min\":0.4,\"vad_max\":0.5}}",
+                new UTF8Encoding(false));
+            MumbleIntegre.PreparerReglages("QUJD");
+            racine = new JavaScriptSerializer().DeserializeObject(File.ReadAllText(MumbleIntegre.FichierReglages)) as Dictionary<string, object>;
+            audio = racine["audio"] as Dictionary<string, object>;
+            Verifier((string)audio["transmit_mode"] == "VAD" && Convert.ToDouble(audio["vad_max"]) == 0.5, "lancements suivants : choix du joueur conservé (mode et seuils)");
             Directory.Delete(dossier, true);
             MumbleIntegre.Racine = null;
 
@@ -1873,12 +1902,17 @@ namespace MorrowveilVoix
             MumbleIntegre.PreparerReglages(Identite.Nouvelle("Morrowveil"));
             var p = MumbleIntegre.Lancer(url);
             Thread.Sleep(6000);
+            foreach (var f in MumbleIntegre.Fenetres(p.Id).Where(f => f.Qt)) Console.WriteLine("    " + f);
             var princ = MumbleIntegre.Principale(p);
             Console.WriteLine("avant fermeture : " + (princ == null ? "introuvable" : princ.ToString()) + ", question à l'écran : " + MumbleIntegre.Question(p));
             var t = Stopwatch.StartNew();
             MumbleIntegre.Fermer(p, 8000);
             Console.WriteLine("fermé en " + t.Elapsed.TotalSeconds.ToString("0.0") + " s (" + (t.Elapsed.TotalSeconds < 7.5 ? "WM_CLOSE accepté" : "arrêt forcé") + ")");
             Console.WriteLine("processus mumble restants : " + Process.GetProcessesByName("mumble").Length);
+            var r = new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.DeserializeObject(File.ReadAllText(MumbleIntegre.FichierReglages)) as Dictionary<string, object>;
+            object v;
+            if (r.TryGetValue("audio", out v)) Console.WriteLine("audio enregistré par Mumble : " + string.Join(", ", ((Dictionary<string, object>)v).Select(kv => kv.Key + "=" + kv.Value).ToArray()));
+            if (r.TryGetValue("misc", out v)) Console.WriteLine("misc enregistré par Mumble : " + string.Join(", ", ((Dictionary<string, object>)v).Where(kv => kv.Key != "database_location").Select(kv => kv.Key + "=" + kv.Value).ToArray()));
             return 0;
         }
 
