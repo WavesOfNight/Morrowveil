@@ -104,8 +104,8 @@ local function cmdGround(player, radius)
             end
         until not q:NextRow()
     end
-    fix(string.format("SELECT guid, id1, position_x, position_y, position_z FROM creature WHERE map = 0 AND id1 BETWEEN %d AND %d",
-        MV.ID_MIN, MV.ID_MAX), true)
+    fix(string.format("SELECT guid, %s, position_x, position_y, position_z FROM creature WHERE map = 0 AND %s BETWEEN %d AND %d",
+        MV.CRE_ID, MV.CRE_ID, MV.ID_MIN, MV.ID_MAX), true)
     fix(string.format("SELECT guid, id, position_x, position_y, position_z FROM gameobject WHERE map = 0 AND id BETWEEN %d AND %d",
         MV.ID_MIN, MV.ID_MAX), false)
     say(player, fixed .. " élément(s) recalé(s) au sol en base, " .. skipped .. " ignoré(s) (écart > 30 m ou hauteur inconnue). "
@@ -129,7 +129,7 @@ local function cmdState(player)
         return 0
     end
     say(player, "SQL " .. version .. " (niveau max " .. cap .. ", installé le " .. installed .. "), script " .. MV.VERSION)
-    say(player, count(string.format("SELECT COUNT(*) FROM creature WHERE id1 BETWEEN %d AND %d", MV.ID_MIN, MV.ID_MAX)) .. " créatures, "
+    say(player, count(string.format("SELECT COUNT(*) FROM creature WHERE %s BETWEEN %d AND %d", MV.CRE_ID, MV.ID_MIN, MV.ID_MAX)) .. " créatures, "
         .. count(string.format("SELECT COUNT(*) FROM gameobject WHERE id BETWEEN %d AND %d", MV.ID_MIN, MV.ID_MAX)) .. " objets, "
         .. count(string.format("SELECT COUNT(*) FROM quest_template WHERE ID BETWEEN %d AND %d", MV.ID_MIN, MV.ID_MAX)) .. " quêtes en base.")
     local w = MV.CFG.WEATHER_CYCLE[MV.weatherStep]

@@ -53,8 +53,18 @@ class Raw:
         self.sql = sql
 
 
+# Colonnes qui changent selon la version d'AzerothCore. Le SQL est écrit avec le premier nom ;
+# deploy/morrowveil.sh lit ta base et adapte le fichier avant de l'appliquer.
+#   variant  : la colonne existe sous l'un de ces noms (creature.id1 est devenu creature.id)
+#   optional : la colonne peut ne plus exister ; ses lignes « UPDATE ... SET `col` » sont alors retirées
+SCHEMA_VARIANTS = {('creature', 'id1'): ['id1', 'id', 'entry']}
+SCHEMA_OPTIONAL = {('item_template', 'StatsCount')}
+
+
 def use(table, cols):
     for c in cols:
+        if (table, c) in SCHEMA_VARIANTS or (table, c) in SCHEMA_OPTIONAL:
+            continue
         MANIFEST.add((_current_file[0], table, c))
 
 
@@ -371,7 +381,6 @@ def item_sql(cap):
             'MaxDurability': n['dura'],
         }
         if n['stats']:
-            row['StatsCount'] = len(n['stats'])
             for i, (t, v) in enumerate(n['stats'], 1):
                 row[f'stat_type{i}'] = t
                 row[f'stat_value{i}'] = v
@@ -393,6 +402,9 @@ def item_sql(cap):
         row['ScriptName'] = ''
         row['VerifiedBuild'] = 0
         out.append(insert('item_template', row))
+        if n['stats']:
+            # une seule ligne : retirée par le déploiement si la colonne n'existe plus
+            out.append(f"UPDATE `item_template` SET `StatsCount` = {len(n['stats'])} WHERE `entry` = {it['entry']};")
         out.append('')
     return out
 
@@ -1059,7 +1071,10 @@ def main():
     (sql / 'morrowveil_uninstall.sql').write_text(uninstall_sql(), encoding='utf-8', newline='\n')
     (sql / 'morrowveil_locale_frFR.sql').write_text(locale_sql(), encoding='utf-8', newline='\n')
     man = sorted(MANIFEST)
-    (sql / 'manifest.tsv').write_text(''.join(f'{f}\t{t}\t{c}\n' for f, t, c in man), encoding='utf-8', newline='\n')
+    rows = [f'{f}\t{t}\t{c}\n' for f, t, c in man]
+    rows += [f"variant\t{t}\t{'|'.join(names)}\n" for (t, _), names in SCHEMA_VARIANTS.items()]
+    rows += [f'optional\t{t}\t{c}\n' for t, c in sorted(SCHEMA_OPTIONAL)]
+    (sql / 'manifest.tsv').write_text(''.join(rows), encoding='utf-8', newline='\n')
     lua = build_lua()
     docs = ROOT / 'docs'
     docs.mkdir(exist_ok=True)

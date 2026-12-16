@@ -266,17 +266,47 @@ manifest_query() {   # manifest_query <world|locale> -> colonnes manquantes
     printf 'SELECT CONCAT(x.t, %s, x.c) FROM (%s) x LEFT JOIN information_schema.COLUMNS i ON i.TABLE_SCHEMA = DATABASE() AND i.TABLE_NAME = x.t AND i.COLUMN_NAME = x.c WHERE i.COLUMN_NAME IS NULL;\n' "'.'" "$part" | wsql
 }
 
+# Colonnes qui changent selon la version d'AzerothCore (lignes variant/optional du manifest).
+# Le SQL du pack est écrit avec creature.`id1` et item_template.`StatsCount` ; adapt_sql le
+# réécrit pour ta base avant de l'appliquer.
+CRE_ID_COL=""
+HAS_STATSCOUNT=""
+detect_schema() {
+    local names n list="" arr=()
+    names=$(awk -F'\t' '$1 == "variant" && $2 == "creature" { print $3 }' "$MANIFEST")
+    names="${names:-id1|id|entry}"
+    IFS='|' read -r -a arr <<< "$names"
+    for n in "${arr[@]}"; do list+="${list:+, }'$n'"; done
+    CRE_ID_COL=$(wscalar "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'creature' AND COLUMN_NAME IN ($list) ORDER BY FIELD(COLUMN_NAME, $list) LIMIT 1")
+    HAS_STATSCOUNT=$(wscalar "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'item_template' AND COLUMN_NAME = 'StatsCount'")
+    if [ -z "$CRE_ID_COL" ]; then
+        fail "Table creature : aucune colonne d'entrée trouvée parmi ${names//|/, }."
+        return 1
+    fi
+    good "Schéma détecté : creature.$CRE_ID_COL, item_template.StatsCount $([ "$HAS_STATSCOUNT" = "1" ] && echo présent || echo "absent (lignes retirées)") : SQL adapté automatiquement."
+}
+
+adapt_sql() {   # stdin -> stdout, selon detect_schema
+    local col="${CRE_ID_COL:-id1}"
+    if [ "$HAS_STATSCOUNT" = "1" ]; then
+        sed -e "s/\`id1\`/\`$col\`/g"
+    else
+        sed -e "s/\`id1\`/\`$col\`/g" -e '/^UPDATE `item_template` SET `StatsCount`/d'
+    fi
+}
+
 INSTALLED_VERSION=""
 CONFLICTS=0
 preflight() {
     title "Vérifications : ${S_REALM[$IDX]} (${UUID:0:8})"
     require_db || return 1
     local missing rc=0
+    detect_schema || rc=1
     missing=$(manifest_query world)
     if [ -n "$missing" ]; then
         fail "Colonnes absentes de ta base (schéma AzerothCore différent de celui attendu) :"
         printf '    %s\n' $missing
-        fail "Installation impossible tant que ce n'est pas corrigé (mets le cœur à jour, puis relance)."
+        fail "Installation impossible : envoie ces noms de colonnes au développeur du pack pour l'adapter à ta version d'AzerothCore."
         rc=1
     else
         good "Schéma acore_world compatible ($(awk -F'\t' '$1 == "world"' "$MANIFEST" | wc -l) colonnes vérifiées)."
@@ -392,7 +422,7 @@ do_install() {
 
     title "Application du SQL"
     local log="$BACKUP_DIR/${UUID:0:8}_install_$(date +%Y%m%d_%H%M%S).log"
-    if wsql < "$sqlf" > "$log" 2>&1; then
+    if adapt_sql < "$sqlf" | wsql > "$log" 2>&1; then
         good "SQL appliqué (transaction validée)."
     else
         fail "Le SQL a échoué : la transaction a été annulée, la base est inchangée (sauf la petite table morrowveil_meta)."
@@ -437,13 +467,14 @@ do_install() {
 do_neutralize() {
     title "Neutraliser Sombre-Comté (optionnel)"
     require_db || return 1
+    detect_schema || return 1
     info "Les gardes et PNJ de Sombre-Comté appartiennent à l'Alliance : ils attaquent les joueurs de la Horde."
     info "Cette action rend AMICAUX POUR TOUS (faction 35) les PNJ de l'Alliance à moins de $DARKSHIRE_RADIUS m du bourg."
     info "Les factions d'origine sont gardées dans la table mv_backup_faction (restaurées à la désinstallation)."
     local where list
     where="c.map = 0 AND t.entry < $ID_MIN AND t.faction NOT IN (35, 7, 14, 16, 17, 21, 22, 24, 31, 32, 48, 54, 90, 188, 189) AND (t.npcflag > 0 OR t.type = 7) AND POW(c.position_x - @x, 2) + POW(c.position_y - @y, 2) <= POW($DARKSHIRE_RADIUS, 2)"
     list=$(printf '%s\n' "SET @x := (SELECT position_x FROM game_tele WHERE name = 'Darkshire' LIMIT 1), @y := (SELECT position_y FROM game_tele WHERE name = 'Darkshire' LIMIT 1);
-SELECT t.entry, t.faction, COUNT(*), t.name FROM creature c JOIN creature_template t ON t.entry = c.id1 WHERE $where GROUP BY t.entry, t.faction, t.name ORDER BY t.name;" | wsql)
+SELECT t.entry, t.faction, COUNT(*), t.name FROM creature c JOIN creature_template t ON t.entry = c.$CRE_ID_COL WHERE $where GROUP BY t.entry, t.faction, t.name ORDER BY t.name;" | wsql)
     if [ -z "$list" ]; then warn "Aucun PNJ concerné (téléport Darkshire absent, ou déjà neutralisé)."; return 0; fi
     printf '  %sentrée  faction  nb  nom%s\n' "$B" "$R"
     printf '%s\n' "$list" | awk -F'\t' '{ printf "  %-7s %-8s %-3s %s\n", $1, $2, $3, $4 }'
@@ -452,7 +483,7 @@ SELECT t.entry, t.faction, COUNT(*), t.name FROM creature c JOIN creature_templa
     backup_world || return 1
     printf '%s\n' "SET @x := (SELECT position_x FROM game_tele WHERE name = 'Darkshire' LIMIT 1), @y := (SELECT position_y FROM game_tele WHERE name = 'Darkshire' LIMIT 1);
 CREATE TABLE IF NOT EXISTS mv_backup_faction (entry INT UNSIGNED NOT NULL PRIMARY KEY, faction INT UNSIGNED NOT NULL) ENGINE=InnoDB;
-INSERT IGNORE INTO mv_backup_faction (entry, faction) SELECT DISTINCT t.entry, t.faction FROM creature c JOIN creature_template t ON t.entry = c.id1 WHERE $where;
+INSERT IGNORE INTO mv_backup_faction (entry, faction) SELECT DISTINCT t.entry, t.faction FROM creature c JOIN creature_template t ON t.entry = c.$CRE_ID_COL WHERE $where;
 UPDATE creature_template SET faction = 35 WHERE entry IN (SELECT entry FROM mv_backup_faction);
 SELECT CONCAT('PNJ neutralises : ', COUNT(*)) FROM mv_backup_faction;" | wsql \
         && good "Fait. Redémarre le worldserver (server restart 30) pour l'appliquer." \
@@ -465,6 +496,7 @@ SELECT CONCAT('PNJ neutralises : ', COUNT(*)) FROM mv_backup_faction;" | wsql \
 do_uninstall() {
     title "Désinstallation de Morrowveil"
     require_db || return 1
+    detect_schema || return 1
     local v
     v=$(wscalar "SELECT v FROM morrowveil_meta WHERE k = 'version'" 2> /dev/null)
     [ -n "$v" ] && info "Version installée : $v" || warn "morrowveil_meta absente : désinstallation quand même (nettoyage de la plage $ID_MIN-$ID_MAX)."
@@ -475,7 +507,7 @@ do_uninstall() {
         printf '%s\n' "UPDATE creature_template t JOIN mv_backup_faction b ON b.entry = t.entry SET t.faction = b.faction; DROP TABLE mv_backup_faction;" | wsql \
             && good "Factions de Sombre-Comté restaurées." || warn "Restauration des factions échouée (table mv_backup_faction conservée)."
     fi
-    if wsql < "$PACK_DIR/sql/morrowveil_uninstall.sql"; then good "SQL retiré."; else fail "Échec du SQL de désinstallation."; return 1; fi
+    if adapt_sql < "$PACK_DIR/sql/morrowveil_uninstall.sql" | wsql; then good "SQL retiré."; else fail "Échec du SQL de désinstallation."; return 1; fi
     if [ -d "$VOL/lua_scripts/morrowveil" ]; then rm -rf -- "$VOL/lua_scripts/morrowveil" && good "Script Lua retiré."; fi
     good "Désinstallé. Redémarre le worldserver : server restart 30"
 }

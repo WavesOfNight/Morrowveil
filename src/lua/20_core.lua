@@ -70,6 +70,14 @@ function MV.PlayersInZones(zones)
     return out
 end
 
+-- Nom de la colonne d'entrée de la table creature : id1 ou id selon la version d'AzerothCore
+MV.CRE_ID = "id1"
+do
+    local ok, q = pcall(WorldDBQuery, "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() "
+        .. "AND TABLE_NAME = 'creature' AND COLUMN_NAME IN ('id1', 'id', 'entry') ORDER BY FIELD(COLUMN_NAME, 'id1', 'id', 'entry') LIMIT 1")
+    if ok and q then MV.CRE_ID = q:GetString(0) end
+end
+
 -- Téléports Morrowveil (lus dans game_tele, mis en cache)
 MV._tele = {}
 function MV.Tele(name)

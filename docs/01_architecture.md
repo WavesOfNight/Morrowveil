@@ -65,6 +65,7 @@ Chaque table a sa propre numérotation : 900001 désigne à la fois Mareck (cré
 - Le script de déploiement fait un `mysqldump` de acore_world avant chaque modification.
 - La structure de ta base est vérifiée colonne par colonne avant l'installation (`manifest.tsv`).
 - L'installation refuse d'écraser silencieusement un autre contenu qui utiliserait déjà la plage 900000-909999.
+- Les colonnes qui diffèrent selon la version d'AzerothCore (`creature.id1` devenu `creature.id`, `item_template.StatsCount` supprimée) sont détectées dans ta base : le SQL est adapté automatiquement avant d'être appliqué, et le script Lua fait de même au démarrage.
 
 ## Ce qui marche sans Lua, et ce qui a besoin de mod-ale
 

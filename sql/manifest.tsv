@@ -27,7 +27,6 @@ locale	quest_template_locale	ObjectiveText4
 locale	quest_template_locale	Objectives
 locale	quest_template_locale	Title
 locale	quest_template_locale	locale
-uninstall	creature	id1
 uninstall	creature_equip_template	CreatureID
 uninstall	creature_loot_template	Entry
 uninstall	creature_questender	id
@@ -68,7 +67,6 @@ uninstall	quest_template_addon	ID
 world	creature	MovementType
 world	creature	equipment_id
 world	creature	guid
-world	creature	id1
 world	creature	map
 world	creature	orientation
 world	creature	phaseMask
@@ -252,7 +250,6 @@ world	item_template	RequiredLevel
 world	item_template	ScriptName
 world	item_template	SellPrice
 world	item_template	SoundOverrideSubclass
-world	item_template	StatsCount
 world	item_template	VerifiedBuild
 world	item_template	armor
 world	item_template	block
@@ -390,3 +387,5 @@ world	quest_template_addon	NextQuestID
 world	quest_template_addon	PrevQuestID
 world	quest_template_addon	SourceSpellID
 world	quest_template_addon	SpecialFlags
+variant	creature	id1|id|entry
+optional	item_template	StatsCount
