@@ -17,15 +17,15 @@ Un pack de contenu pour un serveur AzerothCore installé avec l'egg Pterodactyl 
 
 ## Installation (Étape 0 comprise)
 
-### 1. Sur le VPS (en root), une seule commande
+### 1. Sur le VPS (Ubuntu), une seule commande
+
+Par SSH ou dans le terminal SSH de Plesk (Outils et paramètres > Terminal SSH), sur la machine où tourne Wings :
 
 ```bash
-command -v git >/dev/null || { apt-get update && apt-get install -y git; }
-if [ -d /opt/morrowveil/.git ]; then git -C /opt/morrowveil pull --ff-only; else git clone https://github.com/WavesOfNight/Morrowveil.git /opt/morrowveil; fi
-bash /opt/morrowveil/deploy/morrowveil.sh
+curl -fsSL https://raw.githubusercontent.com/WavesOfNight/Morrowveil/main/install.sh | sudo bash
 ```
 
-Les fois suivantes, `bash /opt/morrowveil/deploy/morrowveil.sh` suffit : le script regarde s'il existe une version plus récente sur GitHub et propose de se mettre à jour.
+Cette commande installe git si besoin, télécharge (ou met à jour) le pack dans `/opt/morrowveil`, puis lance le script de déploiement. La même commande sert pour les mises à jour.
 
 Le script :
 1. liste **tous** les serveurs Pterodactyl du VPS (`/var/lib/pterodactyl/volumes/<uuid>`, `docker ps`), et repère ceux qui utilisent l'egg AzerothCore (royaume, état, base interne ou externe, présence de mod-ale, dossier `lua_scripts`) ;
@@ -65,7 +65,7 @@ Tout le contenu est dans `build/content.py` (et `src/lua/*.lua` pour les scripts
 python build/build.py
 ```
 
-Commite et pousse sur GitHub, puis relance le script sur le VPS : il récupère la nouvelle version, et l'action 3 remplace proprement l'installation précédente.
+Commite et pousse sur GitHub, puis relance la commande d'installation sur le VPS : elle récupère la nouvelle version, et l'action 3 remplace proprement l'installation précédente.
 
 ## Arborescence
 
@@ -78,6 +78,7 @@ Morrowveil/
 ├── sql/cap80/, sql/cap60/  SQL d'installation générés
 ├── sql/morrowveil_uninstall.sql, morrowveil_locale_frFR.sql, manifest.tsv
 ├── lua_scripts/morrowveil/morrowveil.lua   script à copier dans le serveur (le déploiement s'en charge)
+├── install.sh              commande d'installation en une ligne (curl | sudo bash)
 ├── deploy/morrowveil.sh    script SSH : Étape 0 et déploiement
 └── docs/                   lore, architecture, carte, PNJ, quêtes, vérification
 ```
