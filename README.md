@@ -4,7 +4,8 @@ Un pack de contenu pour un serveur AzerothCore installé avec l'egg Pterodactyl 
 - un bourg-refuge sous un orage permanent ;
 - l'ordre de **Reads Records** et ses trois hommages : **Liratsu**, **Archiviste Noctavéda** et **Yunnashh** ;
 - 5 strates de difficulté, 10 quêtes en 4 actes, plus 3 contrats quotidiens ;
-- un world boss, **Vael'Korr, le Colosse aux Veines d'Orage**.
+- un world boss, **Vael'Korr, le Colosse aux Veines d'Orage** ;
+- en option, une **voix de proximité** : un serveur Mumble où l'on n'entend que les joueurs proches de son personnage, avec un addon et une appli pour le son 3D.
 
 | Document | Contenu |
 |---|---|
@@ -14,6 +15,7 @@ Un pack de contenu pour un serveur AzerothCore installé avec l'egg Pterodactyl 
 | [docs/03_pnj.md](docs/03_pnj.md) | Fiches complètes des PNJ et monstres, arbres de dialogue |
 | [docs/04_quetes.md](docs/04_quetes.md) | Textes complets des quêtes et récompenses |
 | [docs/05_verification.md](docs/05_verification.md) | Vérification en jeu, raccourcis MJ, ajustements, retour arrière |
+| [docs/06_voix.md](docs/06_voix.md) | Voix de proximité : serveur Mumble, pont, addon, appli son 3D |
 
 ## Installation (Étape 0 comprise)
 
@@ -55,7 +57,11 @@ Si le script indique « mod-ale absent », ajoute `mod-ale` à la variable **MOD
 MV_SERVER=1a2b3c4d MV_ACTION=install MV_CAP=80 MV_LOCALE=0 MV_YES=1 bash /opt/morrowveil/deploy/morrowveil.sh
 ```
 
-`MV_ACTION` accepte : `check`, `backup`, `install`, `neutralize`, `uninstall`.
+`MV_ACTION` accepte : `check`, `backup`, `install`, `neutralize`, `uninstall`, `voix-install`, `voix-etat`, `voix-desinstaller`.
+
+### 4. Voix de proximité (optionnel)
+
+Dans le menu du script, choisis **7) Voix de proximité**, puis **1) Installer**. Le script crée le serveur Mumble et le pont dans docker, active la voix en jeu, et affiche ce qu'il faut donner aux joueurs : [client/MorrowveilVoix-joueur.zip](client/MorrowveilVoix-joueur.zip), qui contient l'addon, l'appli et le mode d'emploi. Détails dans [docs/06_voix.md](docs/06_voix.md).
 
 ## Modifier le contenu
 
@@ -79,6 +85,8 @@ Morrowveil/
 ├── sql/morrowveil_uninstall.sql, morrowveil_locale_frFR.sql, manifest.tsv
 ├── lua_scripts/morrowveil/morrowveil.lua   script à copier dans le serveur (le déploiement s'en charge)
 ├── install.sh              commande d'installation en une ligne (curl | sudo bash)
-├── deploy/morrowveil.sh    script SSH : Étape 0 et déploiement
-└── docs/                   lore, architecture, carte, PNJ, quêtes, vérification
+├── deploy/morrowveil.sh    script SSH : Étape 0, déploiement, voix de proximité
+├── voix/pont/              pont Mumble <-> jeu (Python) et ses tests
+├── client/                 pour les joueurs : addon MorrowveilVoix, MorrowveilVoix.exe (+ source), zip
+└── docs/                   lore, architecture, carte, PNJ, quêtes, vérification, voix
 ```

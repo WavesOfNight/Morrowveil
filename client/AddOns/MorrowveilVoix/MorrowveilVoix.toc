@@ -1,0 +1,7 @@
+## Interface: 30300
+## Title: |cff9f7fffMorrowveil|r Voix
+## Notes: Chat vocal de proximité (Mumble) du serveur Morrowveil : état, lien Mumble et clé de l'appli son 3D.
+## Author: Morrowveil
+## Version: 1.0.0
+## SavedVariables: MorrowveilVoixDB
+MorrowveilVoix.lua

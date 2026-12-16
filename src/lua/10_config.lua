@@ -55,6 +55,15 @@ MV.CFG = {
         CHAIN_TIMER = 12000, NOVA_TIMER = 30000, NOVA_WARNING = 3500,
         FRAGMENTS = 4,
     },
+
+    -- Voix de proximité (Mumble) : s'active seule quand DIR/config.txt existe (menu « Voix » du déploiement)
+    VOIX = {
+        DIR = "/home/container/morrowveil_voix",  -- dossier partagé avec le pont morrowveil-voix
+        EXPORT_MS = 200,                          -- export des positions
+        STATUT_MS = 1000,                         -- lecture de l'état renvoyé par le pont
+        CONFIG_MS = 30000,                        -- relecture de config.txt
+        PREFIXE = "MVVOIX",                       -- préfixe des messages de l'addon MorrowveilVoix
+    },
 }
 
 MV.COLOR = { VIOLET = "|cff9f7fff", JAUNE = "|cffffd27f", BLEU = "|cff6fb7ff", ROUGE = "|cffff6060", FIN = "|r" }

@@ -18,7 +18,8 @@
 #  sans rien saisir.
 #
 #  Variables facultatives (mode non interactif) :
-#    MV_SERVER=<uuid | 8 premiers caractères | numéro>  MV_ACTION=<check|backup|install|neutralize|uninstall>
+#    MV_SERVER=<uuid | 8 premiers caractères | numéro>
+#    MV_ACTION=<check|backup|install|neutralize|uninstall|voix-install|voix-etat|voix-desinstaller>
 #    MV_CAP=<80|60>  MV_LOCALE=<0|1>  MV_YES=1  MV_FORCE=1  MV_NO_UPDATE=1
 #    VOLUMES_DIR=/var/lib/pterodactyl/volumes  BACKUP_DIR=/var/backups/morrowveil
 # =============================================================================
@@ -515,6 +516,285 @@ do_uninstall() {
 # -----------------------------------------------------------------------------
 #  Menu
 # -----------------------------------------------------------------------------
+# -----------------------------------------------------------------------------
+#  Voix de proximité : serveur Mumble + pont (deux conteneurs docker)
+# -----------------------------------------------------------------------------
+VOICE_DIR="${MV_VOIX_DIR:-/opt/morrowveil-voix}"
+MUMBLE_IMAGE="${MV_MUMBLE_IMAGE:-mumblevoip/mumble-server:latest}"
+PONT_IMAGE="${MV_PONT_IMAGE:-python:3.12-alpine}"
+C_MUMBLE=morrowveil-mumble
+C_PONT=morrowveil-voix-pont
+NET_VOIX=morrowveil-voix
+
+voice_load() {
+    V_HOTE=""; V_PORT_MUMBLE=64738; V_PORT_PASSERELLE=64740; V_USERS=50; V_SU_PW=""; V_SRV_PW=""; V_UUID=""
+    # Réglages du regroupement (à modifier dans voix.env, puis option 1 pour les appliquer)
+    V_DIST_ENTREE=40; V_DIST_SORTIE=55; V_SEPARER_FACTIONS=0; V_SEPARER_MORTS=0
+    # shellcheck disable=SC1091
+    [ -f "$VOICE_DIR/voix.env" ] && . "$VOICE_DIR/voix.env"
+}
+
+voice_save() {
+    install -d -m 700 "$VOICE_DIR"
+    umask 077
+    cat > "$VOICE_DIR/voix.env" << EOT
+# Morrowveil Voix : réglages du serveur Mumble et du pont (garde ce fichier secret)
+V_HOTE='$V_HOTE'
+V_PORT_MUMBLE=$V_PORT_MUMBLE
+V_PORT_PASSERELLE=$V_PORT_PASSERELLE
+V_USERS=$V_USERS
+V_SU_PW='$V_SU_PW'
+V_SRV_PW='$V_SRV_PW'
+V_UUID='$V_UUID'
+# Regroupement : on entend un joueur à moins de V_DIST_ENTREE yards, on le perd au-delà de V_DIST_SORTIE.
+# V_SEPARER_FACTIONS=1 : Alliance et Horde ne s'entendent pas. V_SEPARER_MORTS=1 : les fantômes entre eux.
+V_DIST_ENTREE=$V_DIST_ENTREE
+V_DIST_SORTIE=$V_DIST_SORTIE
+V_SEPARER_FACTIONS=$V_SEPARER_FACTIONS
+V_SEPARER_MORTS=$V_SEPARER_MORTS
+EOT
+    umask 022
+}
+
+random_pw() { LC_ALL=C tr -dc 'A-HJ-NP-Za-km-z2-9' < /dev/urandom | head -c "${1:-16}"; }
+
+detect_public_ip() {
+    local ip
+    ip=$(ip route get 1.1.1.1 2> /dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "src") { print $(i + 1); exit }}')
+    [ -n "$ip" ] || ip=$(hostname -I 2> /dev/null | awk '{print $1}')
+    printf '%s' "$ip"
+}
+
+container_state() { docker inspect --format '{{.State.Status}}' "$1" 2> /dev/null || echo "absent"; }
+
+port_taken() {   # port_taken <port> <tcp|udp> : déjà écouté sur ce VPS ?
+    command -v ss > /dev/null || return 1
+    local flag=-ltnH
+    [ "$2" = "udp" ] && flag=-lunH
+    ss "$flag" "sport = :$1" 2> /dev/null | grep -q .
+}
+
+voice_write_config() {   # config.txt lu par le script Lua (dossier partagé avec le serveur de jeu)
+    local owner="$1" actif="${2:-1}" dir="$VOL/morrowveil_voix"
+    install -d -o "${owner%%:*}" -g "${owner##*:}" -m 750 "$dir"
+    local tmp="$dir/config.txt.tmp"
+    cat > "$tmp" << EOT
+# Morrowveil Voix : écrit par deploy/morrowveil.sh (menu Voix de proximité)
+actif=$actif
+hote=$V_HOTE
+port_mumble=$V_PORT_MUMBLE
+mdp_mumble=$V_SRV_PW
+port_passerelle=$V_PORT_PASSERELLE
+canal=Accueil
+EOT
+    chown "$owner" "$tmp" && chmod 640 "$tmp" && mv -f "$tmp" "$dir/config.txt"
+}
+
+voice_install() {
+    title "Voix de proximité : installation / mise à jour"
+    local owner
+    owner=$(owner_of_volume)
+    voice_load
+    if [ -n "$V_UUID" ] && [ "$V_UUID" != "$UUID" ]; then
+        warn "La voix est déjà reliée au serveur ${V_UUID:0:8}. Continuer la relie à ${UUID:0:8} (un seul serveur de jeu à la fois)."
+        confirm "Continuer ?" || return 1
+    fi
+    [ -f "$PACK_DIR/voix/pont/morrowveil_voix.py" ] || { fail "voix/pont/morrowveil_voix.py manquant dans $PACK_DIR."; return 1; }
+
+    cat << EOT
+
+  Ce que fait cette option :
+    - crée un serveur Mumble (conteneur $C_MUMBLE, image $MUMBLE_IMAGE) protégé par un mot de passe ;
+    - crée le pont ($C_PONT) : il place chaque joueur dans un salon avec les joueurs proches
+      de son personnage, et envoie la position en continu à l'appli Morrowveil Voix (son 3D) ;
+    - active la voix dans le script Lua du serveur ${UUID:0:8} (commande .voix, addon MorrowveilVoix).
+
+EOT
+    [ -n "$V_HOTE" ] || V_HOTE=$(detect_public_ip)
+    ask "Adresse publique du VPS donnée aux joueurs (IP ou nom de domaine)" "$V_HOTE"
+    V_HOTE="${REPLY// /}"
+    [ -n "$V_HOTE" ] || { fail "Adresse obligatoire."; return 1; }
+    ask "Port du serveur Mumble (TCP + UDP)" "$V_PORT_MUMBLE"; V_PORT_MUMBLE="$REPLY"
+    ask "Port de la passerelle de l'appli son 3D (TCP)" "$V_PORT_PASSERELLE"; V_PORT_PASSERELLE="$REPLY"
+    ask "Nombre maximum de joueurs sur Mumble" "$V_USERS"; V_USERS="$REPLY"
+    local p
+    for p in "$V_PORT_MUMBLE" "$V_PORT_PASSERELLE" "$V_USERS"; do
+        [[ "$p" =~ ^[0-9]+$ ]] && [ "$p" -ge 1 ] && [ "$p" -le 65535 ] || { fail "Valeur invalide : $p"; return 1; }
+    done
+    [ "$V_PORT_MUMBLE" != "$V_PORT_PASSERELLE" ] || { fail "Les deux ports doivent être différents."; return 1; }
+    if [ "$(container_state "$C_MUMBLE")" = "absent" ] && { port_taken "$V_PORT_MUMBLE" tcp || port_taken "$V_PORT_MUMBLE" udp; }; then
+        fail "Le port $V_PORT_MUMBLE est déjà utilisé sur ce VPS : choisis-en un autre."; return 1
+    fi
+    if [ "$(container_state "$C_PONT")" = "absent" ] && port_taken "$V_PORT_PASSERELLE" tcp; then
+        fail "Le port $V_PORT_PASSERELLE est déjà utilisé sur ce VPS : choisis-en un autre."; return 1
+    fi
+    [ -n "$V_SU_PW" ] || V_SU_PW=$(random_pw 24)
+    [ -n "$V_SRV_PW" ] || V_SRV_PW=$(random_pw 10)
+    V_UUID="$UUID"
+    confirm "Installer la voix (Mumble $V_HOTE:$V_PORT_MUMBLE, appli $V_HOTE:$V_PORT_PASSERELLE) ?" || return 1
+    voice_save
+
+    install -d -m 755 "$VOICE_DIR/mumble"
+    install -d -o "${owner%%:*}" -g "${owner##*:}" -m 750 "$VOICE_DIR/pont"
+    voice_write_config "$owner" 1
+    good "Dossier d'échange : $VOL/morrowveil_voix (vu par le serveur comme /home/container/morrowveil_voix)."
+
+    info "Téléchargement des images docker (Mumble officiel, Python)..."
+    docker pull -q "$MUMBLE_IMAGE" > /dev/null || { fail "Impossible de télécharger $MUMBLE_IMAGE."; return 1; }
+    docker pull -q "$PONT_IMAGE" > /dev/null || { fail "Impossible de télécharger $PONT_IMAGE."; return 1; }
+    docker network inspect "$NET_VOIX" > /dev/null 2>&1 || docker network create "$NET_VOIX" > /dev/null
+
+    docker rm -f "$C_MUMBLE" "$C_PONT" > /dev/null 2>&1
+    local accueil='"<b>Morrowveil</b> &ndash; voix de proximit&eacute;. Hors jeu tu es dans le salon Accueil. En jeu (voix activ&eacute;e) le serveur te place avec les joueurs proches de ton personnage."'
+    if ! docker run -d --name "$C_MUMBLE" --restart unless-stopped --network "$NET_VOIX" \
+            -p "$V_PORT_MUMBLE:64738/tcp" -p "$V_PORT_MUMBLE:64738/udp" \
+            -v "$VOICE_DIR/mumble:/data" \
+            -e MUMBLE_SUPERUSER_PASSWORD="$V_SU_PW" \
+            -e MUMBLE_CONFIG_SERVERPASSWORD="$V_SRV_PW" \
+            -e MUMBLE_CONFIG_USERS="$V_USERS" \
+            -e MUMBLE_CONFIG_REGISTERNAME="Morrowveil" \
+            -e MUMBLE_CONFIG_WELCOMETEXT="$accueil" \
+            -e MUMBLE_ACCEPT_UNKNOWN_SETTINGS=true \
+            --log-opt max-size=10m --log-opt max-file=3 \
+            "$MUMBLE_IMAGE" > /dev/null; then
+        fail "Le serveur Mumble n'a pas démarré (docker logs $C_MUMBLE)."; return 1
+    fi
+    good "Serveur Mumble lancé ($C_MUMBLE)."
+    if ! docker run -d --name "$C_PONT" --restart unless-stopped --network "$NET_VOIX" \
+            -p "$V_PORT_PASSERELLE:64740/tcp" --user "$owner" \
+            -v "$PACK_DIR/voix/pont:/app:ro" \
+            -v "$VOL/morrowveil_voix:/echange" \
+            -v "$VOICE_DIR/pont:/data" \
+            -e MUMBLE_HOST="$C_MUMBLE" -e MUMBLE_PORT=64738 -e MUMBLE_SU_PASSWORD="$V_SU_PW" \
+            -e MV_PORT_PASSERELLE=64740 -e MV_DIST_ENTREE="$V_DIST_ENTREE" -e MV_DIST_SORTIE="$V_DIST_SORTIE" \
+            -e MV_SEPARER_FACTIONS="$V_SEPARER_FACTIONS" -e MV_SEPARER_MORTS="$V_SEPARER_MORTS" \
+            -e PYTHONUNBUFFERED=1 -e PYTHONDONTWRITEBYTECODE=1 \
+            --log-opt max-size=10m --log-opt max-file=3 \
+            "$PONT_IMAGE" python /app/morrowveil_voix.py > /dev/null; then
+        fail "Le pont n'a pas démarré (docker logs $C_PONT)."; return 1
+    fi
+    good "Pont lancé ($C_PONT)."
+
+    info "Attente de la connexion du pont à Mumble (jusqu'à 40 s)..."
+    local i ok=0
+    for i in $(seq 1 20); do
+        sleep 2
+        if docker logs "$C_PONT" 2>&1 | grep -q "connecté en SuperUser"; then ok=1; break; fi
+    done
+    if [ "$ok" = "1" ]; then
+        good "Le pont pilote Mumble : salons « Accueil » et « Proximité » prêts."
+    else
+        warn "Le pont n'est pas encore connecté à Mumble. Dernières lignes :"
+        docker logs --tail 8 "$C_PONT" 2>&1 | sed 's/^/    /'
+    fi
+
+    install_lua
+    if command -v ufw > /dev/null && ufw status 2> /dev/null | grep -q "Status: active"; then
+        if confirm "Le pare-feu ufw est actif : y ouvrir les ports $V_PORT_MUMBLE (TCP+UDP) et $V_PORT_PASSERELLE (TCP) ?"; then
+            ufw allow "$V_PORT_MUMBLE/tcp" > /dev/null; ufw allow "$V_PORT_MUMBLE/udp" > /dev/null
+            ufw allow "$V_PORT_PASSERELLE/tcp" > /dev/null
+            good "Ports ouverts dans ufw."
+        fi
+    fi
+    voice_summary
+}
+
+voice_summary() {
+    voice_load
+    title "Voix de proximité : récapitulatif"
+    cat << EOT
+  Serveur Mumble : ${B}$V_HOTE:$V_PORT_MUMBLE${R}   mot de passe : ${B}$V_SRV_PW${R}
+  Appli son 3D   : port ${B}$V_PORT_PASSERELLE${R} (TCP)
+  Admin Mumble   : utilisateur SuperUser, mot de passe dans $VOICE_DIR/voix.env
+
+  Côté serveur de jeu :
+    - le script Lua a été mis à jour : redémarre le serveur une fois (console du panel : ${B}server restart 30${R}).
+      Ensuite la voix s'active ou se coupe toute seule selon ce menu (relecture toutes les 30 s).
+
+  Côté joueurs (à leur donner, dossier client/ du dépôt GitHub) :
+    1. Installer Mumble (mumble.info) et l'addon MorrowveilVoix (dans Interface/AddOns).
+    2. En jeu : bouton Voix près de la minicarte (ou /voix). Il donne la clé de l'appli et le lien Mumble.
+    3. Pour le son 3D : lancer MorrowveilVoix.exe ; il lit la clé, configure Mumble et le connecte.
+    Sans addon : la commande .voix donne l'adresse, le mot de passe et le code dans la discussion.
+
+  Si ton hébergeur a un pare-feu externe (OVH, Hetzner, Scaleway...), ouvre-y aussi ces ports.
+EOT
+}
+
+voice_status() {
+    title "Voix de proximité : état"
+    voice_load
+    if [ ! -f "$VOICE_DIR/voix.env" ]; then
+        warn "Voix non installée (option 1 du menu Voix)."
+        return 0
+    fi
+    info "Serveur de jeu relié : ${V_UUID:0:8}   Mumble : $V_HOTE:$V_PORT_MUMBLE   appli : port $V_PORT_PASSERELLE"
+    local c
+    for c in "$C_MUMBLE" "$C_PONT"; do
+        info "$c : $(container_state "$c")"
+        docker logs --tail 6 "$c" 2>&1 | sed 's/^/    /'
+    done
+    local dir="$VOLUMES_DIR/$V_UUID/morrowveil_voix"
+    if [ -f "$dir/statut.tsv" ]; then
+        local n_lie n_tot
+        n_tot=$(grep -c '^U' "$dir/statut.tsv")
+        n_lie=$(grep -c $'^U\t[0-9]*\tlie' "$dir/statut.tsv")
+        info "Joueurs en jeu avec la voix active : $n_tot, dont $n_lie connectés à Mumble."
+    fi
+    if [ -f "$dir/positions.tsv" ]; then
+        local age=$(( $(date +%s) - $(stat -c %Y "$dir/positions.tsv") ))
+        if [ "$age" -le 6 ]; then good "Le serveur de jeu exporte les positions (il y a ${age} s)."
+        else warn "Pas d'export de positions depuis ${age} s : serveur de jeu arrêté, ou script Lua pas encore rechargé (server restart 30)."; fi
+    else
+        warn "Aucun export de positions : redémarre le serveur de jeu après l'installation (server restart 30)."
+    fi
+}
+
+voice_restart() {
+    docker restart "$C_MUMBLE" "$C_PONT" > /dev/null 2>&1 && good "Mumble et le pont redémarrés." || fail "Redémarrage impossible (voix installée ?)."
+}
+
+voice_uninstall() {
+    title "Voix de proximité : désinstallation"
+    voice_load
+    confirm "Arrêter et supprimer le serveur Mumble et le pont ?" || return 1
+    docker rm -f "$C_MUMBLE" "$C_PONT" > /dev/null 2>&1
+    docker network rm "$NET_VOIX" > /dev/null 2>&1
+    good "Conteneurs supprimés."
+    if [ -n "$V_UUID" ] && [ -f "${VOLUMES_DIR:?}/${V_UUID:?}/morrowveil_voix/config.txt" ]; then
+        rm -f -- "${VOLUMES_DIR:?}/${V_UUID:?}/morrowveil_voix/config.txt"
+        good "Voix désactivée dans le jeu (dans les 30 s, sans redémarrage)."
+    fi
+    if [ -d "$VOICE_DIR" ] && confirm "Effacer aussi $VOICE_DIR (base Mumble, liaisons, mots de passe) ? Irréversible."; then
+        rm -rf -- "${VOICE_DIR:?}"
+        good "$VOICE_DIR effacé."
+    fi
+}
+
+voice_menu() {
+    while :; do
+        title "Voix de proximité (Mumble)"
+        cat << EOT
+  1) Installer / mettre à jour (serveur Mumble + pont, sur ${UUID:0:8})
+  2) État et journaux
+  3) Redémarrer Mumble et le pont
+  4) Récapitulatif (adresse, mot de passe, consignes joueurs)
+  5) Désinstaller la voix
+  0) Retour
+EOT
+        ask "Action" "2"
+        case "$REPLY" in
+            1) voice_install ;;
+            2) voice_status ;;
+            3) voice_restart ;;
+            4) voice_summary ;;
+            5) voice_uninstall ;;
+            0|q|Q) return 0 ;;
+            *) warn "Choix inconnu." ;;
+        esac
+    done
+}
+
 menu() {
     while :; do
         title "Morrowveil : ${S_REALM[$IDX]} (${UUID:0:8})"
@@ -525,7 +805,8 @@ menu() {
   4) Neutraliser Sombre-Comté pour la Horde (optionnel)
   5) Désinstaller Morrowveil
   6) Restaurer une sauvegarde de acore_world
-  7) Changer de serveur
+  7) Voix de proximité (serveur Mumble, chat vocal selon la position en jeu)
+  8) Changer de serveur
   0) Quitter
 EOF
         ask "Action" "1"
@@ -536,7 +817,8 @@ EOF
             4) do_neutralize ;;
             5) do_uninstall ;;
             6) restore_world ;;
-            7) scan_servers; print_servers; select_server "" ;;
+            7) voice_menu ;;
+            8) scan_servers; print_servers; select_server "" ;;
             0|q|Q) exit 0 ;;
             *) warn "Choix inconnu." ;;
         esac
@@ -556,6 +838,9 @@ main() {
         install) do_install ;;
         neutralize) do_neutralize ;;
         uninstall) do_uninstall ;;
+        voix-install) voice_install ;;
+        voix-etat) voice_status ;;
+        voix-desinstaller) voice_uninstall ;;
         *) fail "MV_ACTION inconnue : ${MV_ACTION}"; exit 1 ;;
     esac
 }

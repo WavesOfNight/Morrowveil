@@ -706,6 +706,7 @@ def uninstall_sql():
         L.append(insert('game_weather', row, verb='REPLACE INTO'))
     L.append('COMMIT;')
     L.append('DROP TABLE IF EXISTS `morrowveil_meta`;')
+    L.append('DROP TABLE IF EXISTS `mv_voix`;   -- codes de la voix de proximité (créée par le script Lua)')
     L.append("SELECT 'Morrowveil desinstalle.';")
     return '\n'.join(L) + '\n'
 

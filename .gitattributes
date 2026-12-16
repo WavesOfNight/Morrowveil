@@ -1,2 +1,6 @@
 # Fins de ligne Unix partout : les scripts tournent sur le VPS Linux
 * text=auto eol=lf
+*.bat text eol=crlf
+client/*.txt text eol=crlf
+*.exe binary
+*.zip binary
